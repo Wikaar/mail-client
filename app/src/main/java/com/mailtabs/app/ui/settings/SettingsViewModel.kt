@@ -50,6 +50,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setSyncMode(mode: SyncMode) = updateSync { settings.setSyncMode(mode) }
 
+    fun setThreadsEnabled(enabled: Boolean) {
+        viewModelScope.launch { settings.setThreadsEnabled(enabled) }
+    }
+
     /** Сохраняет настройку и сразу останавливает/запускает нужный механизм получения писем. */
     private fun updateSync(block: suspend () -> Unit) {
         viewModelScope.launch {

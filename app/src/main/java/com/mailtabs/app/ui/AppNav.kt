@@ -24,6 +24,8 @@ import com.mailtabs.app.ui.accounts.AccountsScreen
 import com.mailtabs.app.ui.compose.ComposeScreen
 import com.mailtabs.app.ui.compose.OutboxScreen
 import com.mailtabs.app.ui.message.MessageScreen
+import com.mailtabs.app.ui.message.ThreadScreen
+import android.net.Uri
 
 /** Куда перейти по тапу на уведомление: вкладка ящика и (необязательно) письмо в ней. */
 data class OpenTarget(val accountId: Long, val messageId: Long?, val calendarDay: Long? = null)
@@ -69,8 +71,22 @@ fun AppNav(openTarget: OpenTarget?, onOpenTargetHandled: () -> Unit) {
                 onAddAccount = { nav.navigate("account_edit") },
                 onDiagnostics = { nav.navigate("diagnostics") },
                 onOpenOutbox = { nav.navigate("outbox?accountId=$it") },
+                onOpenThread = { accountId, key -> nav.navigate("thread/$accountId?key=${Uri.encode(key)}") },
                 calendarDay = calendarDay,
                 onCalendarDayHandled = { calendarDay = null },
+            )
+        }
+        composable(
+            "thread/{accountId}?key={key}",
+            arguments = listOf(
+                navArgument("accountId") { type = NavType.LongType },
+                navArgument("key") { type = NavType.StringType; defaultValue = "" },
+            ),
+        ) {
+            ThreadScreen(
+                onBack = { nav.popBackStack() },
+                onOpenMessage = { nav.navigate("message/$it") },
+                onReply = { accountId, id -> nav.navigate("compose?accountId=$accountId&mode=reply&refId=$id") },
             )
         }
         composable(
@@ -142,6 +158,7 @@ private fun HomeScreen(
     onAddAccount: () -> Unit,
     onDiagnostics: () -> Unit,
     onOpenOutbox: (Long) -> Unit,
+    onOpenThread: (Long, String) -> Unit,
     calendarDay: Long?,
     onCalendarDayHandled: () -> Unit,
     mainVm: MainViewModel = hiltViewModel(),
@@ -162,6 +179,7 @@ private fun HomeScreen(
                 onSettings = { onTab(HomeTab.SETTINGS) },
                 bottomBar = bar,
                 onOpenOutbox = onOpenOutbox,
+                onOpenThread = onOpenThread,
                 vm = mainVm,
             )
             HomeTab.CALENDAR -> CalendarScreen(bottomBar = bar, openDay = calendarDay, onOpenDayHandled = onCalendarDayHandled)

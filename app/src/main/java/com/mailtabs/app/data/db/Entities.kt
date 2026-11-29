@@ -73,6 +73,7 @@ data class FolderEntity(
     indices = [
         Index(value = ["accountId", "folder", "uid"], unique = true),
         Index("accountId"),
+        Index(value = ["accountId", "threadKey"]),
     ],
 )
 data class MessageEntity(
@@ -96,6 +97,11 @@ data class MessageEntity(
     val hidden: Boolean = false,
     val bodyHtml: String? = null,
     val bodyText: String? = null,
+    /**
+     * Ключ цепочки: Message-ID первого письма переписки (первый из References, иначе In-Reply-To,
+     * иначе собственный Message-ID). null — заголовки ещё не загружены. С версии базы 4.
+     */
+    val threadKey: String? = null,
 )
 
 @Entity(
@@ -158,6 +164,7 @@ data class MessageListItem(
     val seen: Boolean,
     val flagged: Boolean,
     val hasAttachments: Boolean,
+    val threadKey: String? = null,
 )
 
 /** Строка для поиска: элемент списка + получатели (по ним тоже ищем). */
@@ -199,3 +206,5 @@ data class OutboxEntity(
     val claimedAt: Long = 0,
     val createdAt: Long = System.currentTimeMillis(),
 )
+
+data class ThreadCount(val threadKey: String, val count: Int)

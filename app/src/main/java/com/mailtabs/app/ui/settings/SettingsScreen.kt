@@ -177,6 +177,19 @@ fun SettingsScreen(
                     }
                 }
 
+                // ---------- Список писем ----------
+                SectionLabel(stringResource(R.string.settings_message_list))
+                SectionCard {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        SwitchRow(
+                            title = stringResource(R.string.threads_enabled),
+                            subtitle = stringResource(R.string.threads_enabled_desc),
+                            checked = state.threadsEnabled,
+                            onChange = vm::setThreadsEnabled,
+                        )
+                    }
+                }
+
                 // ---------- Ящики ----------
                 SectionLabel(stringResource(R.string.accounts_title))
                 SectionCard {

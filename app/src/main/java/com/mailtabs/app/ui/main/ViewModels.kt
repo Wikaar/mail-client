@@ -17,6 +17,11 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.Dispatchers
+import com.mailtabs.app.settings.AppSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +52,7 @@ class MainViewModel @Inject constructor(repo: MailRepository) : ViewModel() {
 class AccountViewModel @AssistedInject constructor(
     @Assisted val accountId: Long,
     private val repo: MailRepository,
+    settings: AppSettings,
 ) : ViewModel() {
 
     @AssistedFactory
@@ -84,14 +90,42 @@ class AccountViewModel @AssistedInject constructor(
     @OptIn(FlowPreview::class)
     private val debouncedQuery = _query.debounce { if (it.isNullOrBlank()) 0L else 200L }
 
-    val messages: StateFlow<List<MessageListItem>> =
+    private val baseMessages =
         combine(_folder, debouncedQuery) { folder, q -> folder to q }
             .flatMapLatest { (folder, q) ->
                 // Пока поиск открыт и запрос не пустой — в списке результаты по всему ящику.
                 if (q.isNullOrBlank()) repo.messages(accountId, folder) else repo.search(accountId, q)
             }
             .combine(_onlyFlagged) { list, only -> if (only) list.filter { it.flagged } else list }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * Список с цепочками: письма одной переписки в папке — одна строка (самое новое письмо),
+     * непрочитано, если непрочитано хоть одно. В поиске и при выключенной настройке — без группировки.
+     */
+    private val listState: StateFlow<ListState> =
+        combine(
+            baseMessages,
+            repo.threadCounts(accountId),
+            settings.state.map { it.threadsEnabled }.distinctUntilChanged(),
+            debouncedQuery,
+        ) { list, counts, threadsOn, q ->
+            if (!threadsOn || !q.isNullOrBlank()) ListState(list, emptyMap()) else groupThreads(list, counts)
+        }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ListState())
+
+    val messages: StateFlow<List<MessageListItem>> =
+        listState.map { it.rows }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Цепочки по id строки списка. */
+    val threads: StateFlow<Map<Long, ThreadInfo>> =
+        listState.map { it.threads }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    /** id строки → id всех писем, которые она представляет (письма цепочки в этой папке). */
+    private fun expand(ids: Collection<Long>): Set<Long> {
+        val t = listState.value.threads
+        return ids.flatMapTo(HashSet()) { t[it]?.members ?: listOf(it) }
+    }
 
     fun openSearch() {
         if (_query.value == null) _query.value = ""
@@ -141,10 +175,10 @@ class AccountViewModel @AssistedInject constructor(
 
     fun clearSelection() { _selected.value = emptySet() }
 
-    /** Выбранные письма, которые ещё есть в списке. */
+    /** Выбранные письма, которые ещё есть в списке (цепочки — всеми письмами в папке). */
     private fun selection(): Set<Long> {
         val visible = messages.value.mapTo(HashSet()) { it.id }
-        return _selected.value.filterTo(HashSet()) { it in visible }
+        return expand(_selected.value.filter { it in visible })
     }
 
     fun selectionHasUnread(): Boolean {
@@ -188,7 +222,11 @@ class AccountViewModel @AssistedInject constructor(
     fun commitDeleteMany(ids: Set<Long>) { repo.deleteMany(ids) }
 
     fun toggleOnlyFlagged() { _onlyFlagged.value = !_onlyFlagged.value }
-    fun toggleFlagged(messageId: Long) { repo.toggleFlagged(messageId) }
+    fun toggleFlagged(messageId: Long) {
+        val t = listState.value.threads[messageId]
+        val row = listState.value.rows.firstOrNull { it.id == messageId }
+        if (t != null && row != null) repo.setFlaggedMany(t.members, !row.flagged) else repo.toggleFlagged(messageId)
+    }
 
     private val _refreshing = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
@@ -250,10 +288,18 @@ class AccountViewModel @AssistedInject constructor(
         }
     }
 
-    fun toggleSeen(messageId: Long) { repo.toggleSeen(messageId) }
-    fun hide(messageId: Long) { repo.setHidden(messageId, true) }
-    fun undoHide(messageId: Long) { repo.setHidden(messageId, false) }
-    fun commitDelete(messageId: Long) { repo.deleteMessage(messageId) }
+    fun toggleSeen(messageId: Long) {
+        val t = listState.value.threads[messageId]
+        val row = listState.value.rows.firstOrNull { it.id == messageId }
+        if (t != null && row != null) repo.setSeenMany(t.members, !row.seen) else repo.toggleSeen(messageId)
+    }
+
+    /** Скрыть строку (письмо или всю цепочку в папке) до решения в Snackbar; вернуть id скрытых писем. */
+    fun hideRow(messageId: Long): Set<Long> {
+        val ids = expand(listOf(messageId))
+        repo.setHiddenMany(ids, true)
+        return ids
+    }
     fun move(messageId: Long, target: String) { repo.moveMessage(messageId, target) }
     fun markAllRead() { repo.markAllRead(accountId, _folder.value) }
     fun deleteAll() { repo.deleteAll(accountId, _folder.value) }
@@ -284,6 +330,43 @@ class AccountViewModel @AssistedInject constructor(
 }
 
 private const val RESUME_REFRESH_GAP_MS = 15_000L
+
+/** Цепочка, которую представляет строка списка. */
+data class ThreadInfo(
+    val key: String,
+    /** Письма цепочки в текущей папке (на них действуют свайпы и выбор). */
+    val members: List<Long>,
+    /** Всего писем в переписке по всему ящику (вместе с отправленными). */
+    val total: Int,
+)
+
+data class ListState(
+    val rows: List<MessageListItem> = emptyList(),
+    val threads: Map<Long, ThreadInfo> = emptyMap(),
+)
+
+/** Группировка списка (уже отсортирован по дате, новые сверху) по ключу цепочки. */
+internal fun groupThreads(list: List<MessageListItem>, counts: Map<String, Int>): ListState {
+    val groups = LinkedHashMap<String, MutableList<MessageListItem>>()
+    for (m in list) groups.getOrPut(m.threadKey ?: "id:${m.id}") { ArrayList(2) }.add(m)
+    val rows = ArrayList<MessageListItem>(groups.size)
+    val threads = HashMap<Long, ThreadInfo>()
+    for ((key, ms) in groups) {
+        val top = ms.first()
+        val total = maxOf(counts[key] ?: 1, ms.size)
+        if (ms.size == 1 && total <= 1) {
+            rows += top
+            continue
+        }
+        rows += top.copy(
+            seen = ms.all { it.seen },
+            flagged = ms.any { it.flagged },
+            hasAttachments = ms.any { it.hasAttachments },
+        )
+        threads[top.id] = ThreadInfo(key, ms.map { it.id }, total)
+    }
+    return ListState(rows, threads)
+}
 
 sealed interface ServerSearchState {
     data object Idle : ServerSearchState

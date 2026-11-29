@@ -73,7 +73,7 @@ interface FolderDao {
 @Dao
 interface MessageDao {
     @Query(
-        "SELECT id, accountId, folder, uid, fromName, fromAddress, subject, preview, date, seen, flagged, hasAttachments " +
+        "SELECT id, accountId, folder, uid, fromName, fromAddress, subject, preview, date, seen, flagged, hasAttachments, threadKey " +
             "FROM messages WHERE accountId = :accountId AND folder = :folder AND hidden = 0 ORDER BY date DESC"
     )
     fun observeFolder(accountId: Long, folder: String): Flow<List<MessageListItem>>
@@ -131,13 +131,41 @@ interface MessageDao {
      * только для латиницы, а искать нужно и по-русски.
      */
     @Query(
-        "SELECT id, accountId, folder, uid, fromName, fromAddress, subject, preview, date, seen, flagged, hasAttachments, toList " +
+        "SELECT id, accountId, folder, uid, fromName, fromAddress, subject, preview, date, seen, flagged, hasAttachments, threadKey, toList " +
             "FROM messages WHERE accountId = :accountId AND hidden = 0 ORDER BY date DESC"
     )
     fun observeSearchable(accountId: Long): Flow<List<SearchableMessage>>
 
     @Query("SELECT uid FROM messages WHERE accountId = :accountId AND folder = :folder")
     suspend fun uids(accountId: Long, folder: String): List<Long>
+
+    // ---------- Цепочки ----------
+
+    /** Письма папки, у которых ещё нет ключа цепочки (сохранены до 1.6). */
+    @Query("SELECT uid FROM messages WHERE accountId = :accountId AND folder = :folder AND threadKey IS NULL")
+    suspend fun uidsWithoutThread(accountId: Long, folder: String): List<Long>
+
+    @Query("UPDATE messages SET threadKey = :key, refsHeader = COALESCE(:refs, refsHeader) WHERE accountId = :accountId AND folder = :folder AND uid = :uid")
+    suspend fun setThread(accountId: Long, folder: String, uid: Long, key: String, refs: String?)
+
+    /**
+     * Сколько писем в каждой цепочке ящика (все папки, кроме Корзины и Спама) — только цепочки из 2+ писем.
+     */
+    @Query(
+        "SELECT threadKey, COUNT(*) AS count FROM messages WHERE accountId = :accountId AND threadKey IS NOT NULL " +
+            "AND hidden = 0 AND folder NOT IN (SELECT fullName FROM folders WHERE accountId = :accountId AND role IN ('TRASH', 'SPAM')) " +
+            "GROUP BY threadKey HAVING COUNT(*) > 1"
+    )
+    fun observeThreadCounts(accountId: Long): Flow<List<ThreadCount>>
+
+    /** Вся переписка по порядку (без Корзины и Спама). */
+    @Query(
+        "SELECT id, accountId, folder, uid, fromName, fromAddress, subject, preview, date, seen, flagged, hasAttachments, threadKey " +
+            "FROM messages WHERE accountId = :accountId AND threadKey = :key AND hidden = 0 " +
+            "AND folder NOT IN (SELECT fullName FROM folders WHERE accountId = :accountId AND role IN ('TRASH', 'SPAM')) " +
+            "ORDER BY date"
+    )
+    fun observeThread(accountId: Long, key: String): Flow<List<MessageListItem>>
 
     @Query("SELECT * FROM messages WHERE id IN (:ids)")
     suspend fun getMany(ids: List<Long>): List<MessageEntity>

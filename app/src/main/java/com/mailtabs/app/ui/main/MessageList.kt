@@ -68,6 +68,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -99,8 +100,10 @@ fun AccountPage(
     vm: AccountViewModel,
     snackbar: SnackbarHostState,
     onOpenMessage: (Long) -> Unit,
+    onOpenThread: (accountId: Long, threadKey: String) -> Unit = { _, _ -> },
 ) {
     val messages by vm.messages.collectAsStateWithLifecycle()
+    val threads by vm.threads.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     val folders by vm.folders.collectAsStateWithLifecycle()
     val folderName by vm.folderName.collectAsStateWithLifecycle()
@@ -183,10 +186,18 @@ fun AccountPage(
                     )
                 ) {
                     val isSelected = m.id in selected
+                    val thread = threads[m.id]
                     SwipeableMessageRow(
                         m = m,
                         // В режиме выбора касание выбирает письмо, а не открывает его.
-                        onClick = { if (selectionMode) vm.toggleSelected(m.id) else onOpenMessage(m.id) },
+                        onClick = {
+                            when {
+                                selectionMode -> vm.toggleSelected(m.id)
+                                thread != null && thread.total > 1 -> onOpenThread(m.accountId, thread.key)
+                                else -> onOpenMessage(m.id)
+                            }
+                        },
+                        threadCount = thread?.total,
                         onLongClick = { vm.toggleSelected(m.id) },
                         swipeEnabled = !selectionMode,
                         selected = isSelected,
@@ -198,7 +209,8 @@ fun AccountPage(
                         onToggleRead = { vm.toggleSeen(m.id) },
                         onToggleFlag = { vm.toggleFlagged(m.id) },
                         onDelete = {
-                            vm.hide(m.id)
+                            // Строка цепочки удаляет все письма переписки в этой папке.
+                            val ids = vm.hideRow(m.id)
                             scope.launch {
                                 // Предыдущий Snackbar закрываем — его удаление применится сразу.
                                 snackbar.currentSnackbarData?.dismiss()
@@ -210,7 +222,7 @@ fun AccountPage(
                                         duration = SnackbarDuration.Short,
                                     ) == SnackbarResult.ActionPerformed
                                 } finally {
-                                    if (undone) vm.undoHide(m.id) else vm.commitDelete(m.id)
+                                    if (undone) vm.undoHideMany(ids) else vm.commitDeleteMany(ids)
                                 }
                             }
                         },
@@ -250,6 +262,7 @@ private fun SwipeableMessageRow(
     leading: (@Composable () -> Unit)? = null,
     selected: Boolean = false,
     folderLabel: String? = null,
+    threadCount: Int? = null,
 ) {
     val toggle by rememberUpdatedState(onToggleRead)
     val delete by rememberUpdatedState(onDelete)
@@ -373,7 +386,7 @@ private fun SwipeableMessageRow(
             }
         }
         Box(Modifier.graphicsLayer { translationX = offset.value }) {
-            MessageRow(m, onClick, onLongClick, onToggleFlag, leading = leading, selected = selected, folderLabel = folderLabel)
+            MessageRow(m, onClick, onLongClick, onToggleFlag, leading = leading, selected = selected, folderLabel = folderLabel, threadCount = threadCount)
         }
     }
 }
@@ -391,8 +404,11 @@ private fun MessageRow(
     selected: Boolean = false,
     /** Папка письма — в результатах поиска по всему ящику. */
     folderLabel: String? = null,
+    /** Писем в цепочке (2+) — счётчик рядом с отправителем. */
+    threadCount: Int? = null,
 ) {
     val unread = !m.seen
+    val threadCountLabel = if (threadCount != null) stringResource(R.string.thread_messages, threadCount) else ""
     val name = m.fromName.ifBlank { m.fromAddress }.ifBlank { stringResource(R.string.no_sender) }
     val locale = currentLocale()
     val scheme = MaterialTheme.colorScheme
@@ -422,13 +438,28 @@ private fun MessageRow(
                 }
                 Text(
                     name,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = if (unread) FontWeight.Bold else FontWeight.Medium,
                     color = if (unread) scheme.onSurface else scheme.onSurface.copy(alpha = 0.85f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (threadCount != null && threadCount > 1) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        threadCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSecondaryContainer,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(scheme.secondaryContainer)
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                            .semantics { contentDescription = threadCountLabel },
+                    )
+                }
+                Spacer(Modifier.weight(1f))
                 if (m.hasAttachments) {
                     Icon(
                         Icons.Default.Attachment, contentDescription = stringResource(R.string.attachments),

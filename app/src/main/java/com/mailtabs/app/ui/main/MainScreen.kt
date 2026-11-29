@@ -98,6 +98,7 @@ fun MainScreen(
     onSettings: () -> Unit,
     bottomBar: @Composable () -> Unit,
     onOpenOutbox: (Long) -> Unit = {},
+    onOpenThread: (Long, String) -> Unit = { _, _ -> },
     vm: MainViewModel = hiltViewModel(),
 ) {
     val tabsOrNull by vm.tabs.collectAsStateWithLifecycle()
@@ -315,6 +316,7 @@ fun MainScreen(
                     vm = accountViewModel(tabs[p].id),
                     snackbar = snackbar,
                     onOpenMessage = onOpenMessage,
+                    onOpenThread = onOpenThread,
                 )
             }
         }

@@ -348,10 +348,48 @@ class MailRepository @Inject constructor(
                 for ((uid, seen, flagged) in flagChanges) messageDao.updateFlags(accountId, folderName, uid, seen, flagged)
             }
             val withPreview = insertNew(account, f, folderName, newMsgs.toTypedArray())
+            runCatching { backfillThreads(f, accountId, folderName, msgs) }
+                .onFailure { android.util.Log.w("MailRepository", "thread backfill: ${it.message}") }
             return if (firstSync) emptyList() else withPreview.filter { !it.seen }
         } finally {
             runCatching { f.close(false) }
         }
+    }
+
+    /**
+     * Письма, сохранённые до версии 1.6, не знают своей цепочки: догружаем три заголовка
+     * (Message-ID, References, In-Reply-To) — это быстро, тела писем не скачиваются.
+     */
+    private suspend fun backfillThreads(f: IMAPFolder, accountId: Long, folderName: String, window: Array<Message>) {
+        val missing = messageDao.uidsWithoutThread(accountId, folderName).toHashSet()
+        if (missing.isEmpty()) return
+        val targets = window.filter { !it.isExpunged && f.getUID(it) in missing }.toTypedArray()
+        if (targets.isEmpty()) return
+        f.fetch(targets, FetchProfile().apply {
+            add("Message-ID")
+            add("References")
+            add("In-Reply-To")
+        })
+        db.withTransaction {
+            for (m in targets) {
+                val key = threadKeyOf(m) ?: "uid:$folderName:${f.getUID(m)}"
+                messageDao.setThread(accountId, folderName, f.getUID(m), key, threadRefs(m))
+            }
+        }
+    }
+
+    // ---------- Цепочки ----------
+
+    /** Размер цепочек ящика (2+ письма), ключ → количество. */
+    fun threadCounts(accountId: Long): Flow<Map<String, Int>> =
+        messageDao.observeThreadCounts(accountId).map { list -> list.associate { it.threadKey to it.count } }
+
+    fun thread(accountId: Long, key: String): Flow<List<MessageListItem>> = messageDao.observeThread(accountId, key)
+
+    /** Открыли цепочку — подтягиваем «Отправленные», чтобы в переписке были и свои ответы. */
+    fun refreshSentFor(accountId: Long) = scope.launch {
+        val sent = folderDao.byRole(accountId, FolderRole.SENT.name)?.fullName ?: return@launch
+        runCatching { syncFolder(accountId, sent) }
     }
 
     /**
@@ -371,6 +409,7 @@ class MailRepository @Inject constructor(
             add(FetchProfile.Item.CONTENT_INFO)
             add(UIDFolder.FetchProfileItem.UID)
             // Для цепочек писем.
+            add("Message-ID")
             add("References")
             add("In-Reply-To")
         })
@@ -429,6 +468,8 @@ class MailRepository @Inject constructor(
             uid = uid,
             messageIdHeader = (m as? MimeMessage)?.messageID,
             refsHeader = threadRefs(m),
+            // Без Message-ID письмо — сама себе цепочка (и не попадёт в догрузку повторно).
+            threadKey = threadKeyOf(m) ?: "uid:$folder:$uid",
             fromName = from?.personal ?: "",
             fromAddress = from?.address ?: "",
             toList = addresses(m, Message.RecipientType.TO),
@@ -441,6 +482,21 @@ class MailRepository @Inject constructor(
             hasAttachments = runCatching { m.isMimeType("multipart/mixed") }.getOrDefault(false),
         )
     }
+
+    /**
+     * Ключ цепочки: Message-ID первого письма переписки. Почтовые программы пишут в References всю
+     * цепочку от первого письма; если References нет — родитель из In-Reply-To; у первого письма — свой Message-ID.
+     */
+    private fun threadKeyOf(m: Message): String? = runCatching {
+        val refs = m.getHeader("References")?.firstOrNull()?.let { messageIds(it) }.orEmpty()
+        val reply = m.getHeader("In-Reply-To")?.firstOrNull()?.let { messageIds(it) }.orEmpty()
+        // Заголовок Message-ID загружен вместе с References (без лишнего запроса к серверу).
+        val own = (m.getHeader("Message-ID")?.firstOrNull() ?: (m as? MimeMessage)?.messageID)?.let { messageIds(it) }.orEmpty()
+        refs.firstOrNull() ?: reply.firstOrNull() ?: own.firstOrNull()
+    }.getOrNull()
+
+    private fun messageIds(header: String): List<String> =
+        MESSAGE_ID.findAll(MimeUtility.unfold(header)).map { it.value.lowercase() }.toList()
 
     /** References, а если их нет — In-Reply-To: по ним письма собираются в цепочки. */
     private fun threadRefs(m: Message): String? = runCatching {
@@ -788,6 +844,8 @@ class MailRepository @Inject constructor(
                 mime.setFlag(Flags.Flag.SEEN, true)
                 store.getFolder(sent).appendMessages(arrayOf(mime))
             }
+            // Свой ответ сразу появится в цепочке.
+            scope.launch { runCatching { syncFolder(account.id, sent) } }
         }
     }
 
@@ -952,5 +1010,6 @@ class MailRepository @Inject constructor(
         const val SEARCH_LIMIT = 300
         const val SERVER_SEARCH_LIMIT = 100
         const val OUTBOX_MAX_ATTEMPTS = 6
+        private val MESSAGE_ID = Regex("<[^<>\\s]+>")
     }
 }

@@ -316,4 +316,9 @@
     <string name="reminder_day_before_9">Am Vortag um 9:00</string>
     <string name="reminder_hours_before">%d Std. vorher</string>
     <string name="reminder_minutes_before">%d Min. vorher</string>
+    <string name="settings_message_list">Nachrichtenliste</string>
+    <string name="threads_enabled">Konversationen</string>
+    <string name="threads_enabled_desc">Nachrichten einer Konversation (mit Ihren Antworten) in einer Zeile gruppieren</string>
+    <string name="thread_messages">Nachrichten in der Konversation: %d</string>
+    <string name="thread_open_message">Nachricht öffnen</string>
 </resources>

@@ -320,4 +320,9 @@
     <string name="reminder_day_before_9">Накануне в 9:00</string>
     <string name="reminder_hours_before">За %d ч</string>
     <string name="reminder_minutes_before">За %d мин</string>
+    <string name="settings_message_list">Список писем</string>
+    <string name="threads_enabled">Цепочки писем</string>
+    <string name="threads_enabled_desc">Письма одной переписки (вместе с вашими ответами) — одной строкой</string>
+    <string name="thread_messages">Писем в цепочке: %d</string>
+    <string name="thread_open_message">Открыть письмо</string>
 </resources>

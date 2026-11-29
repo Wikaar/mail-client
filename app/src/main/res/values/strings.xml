@@ -322,4 +322,9 @@
     <string name="reminder_day_before_9">The day before at 9:00</string>
     <string name="reminder_hours_before">%d h before</string>
     <string name="reminder_minutes_before">%d min before</string>
+    <string name="settings_message_list">Message list</string>
+    <string name="threads_enabled">Conversations</string>
+    <string name="threads_enabled_desc">Group messages of one conversation (including your replies) into a single row</string>
+    <string name="thread_messages">Messages in conversation: %d</string>
+    <string name="thread_open_message">Open message</string>
 </resources>

@@ -45,6 +45,8 @@ data class SettingsState(
     /** Ящики, для которых уведомления выключены. */
     val mutedAccounts: Set<Long> = emptySet(),
     val syncMode: SyncMode = SyncMode.INSTANT,
+    /** Группировать письма одной переписки в цепочку. */
+    val threadsEnabled: Boolean = true,
 ) {
     fun notifyFor(accountId: Long) = notificationsEnabled && accountId !in mutedAccounts
 }
@@ -89,6 +91,8 @@ class AppSettings @Inject constructor(@ApplicationContext ctx: Context) {
 
     suspend fun setSyncMode(mode: SyncMode) = edit { it[SYNC_MODE] = mode.name }
 
+    suspend fun setThreadsEnabled(enabled: Boolean) = edit { it[THREADS] = enabled }
+
     private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
         store.edit { block(it) }
         cached = state.first()
@@ -100,6 +104,7 @@ class AppSettings @Inject constructor(@ApplicationContext ctx: Context) {
         notificationsEnabled = p[NOTIFICATIONS] ?: true,
         mutedAccounts = p[MUTED].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
         syncMode = p[SYNC_MODE]?.let { runCatching { SyncMode.valueOf(it) }.getOrNull() } ?: SyncMode.INSTANT,
+        threadsEnabled = p[THREADS] ?: true,
     )
 
     companion object {
@@ -108,6 +113,7 @@ class AppSettings @Inject constructor(@ApplicationContext ctx: Context) {
         private val NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
         private val MUTED = stringSetPreferencesKey("muted_accounts")
         private val SYNC_MODE = stringPreferencesKey("sync_mode")
+        private val THREADS = booleanPreferencesKey("threads_enabled")
 
         /** Языки в настройках: пусто — как в системе. */
         val LANGUAGES = listOf("", "ru", "en", "de")
