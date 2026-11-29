@@ -11,6 +11,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mailtabs.app.ui.calendar.CalendarScreen
 import com.mailtabs.app.ui.main.MainScreen
 import com.mailtabs.app.ui.main.MainViewModel
+import com.mailtabs.app.ui.settings.DiagnosticsScreen
 import com.mailtabs.app.ui.settings.SettingsScreen
 import androidx.compose.runtime.setValue
 import androidx.navigation.NavType
@@ -55,7 +56,11 @@ fun AppNav(openTarget: OpenTarget?, onOpenTargetHandled: () -> Unit) {
                 onCompose = { accountId -> nav.navigate("compose?accountId=$accountId") },
                 onManageAccounts = { nav.navigate("accounts") },
                 onAddAccount = { nav.navigate("account_edit") },
+                onDiagnostics = { nav.navigate("diagnostics") },
             )
+        }
+        composable("diagnostics") {
+            DiagnosticsScreen(onBack = { nav.popBackStack() })
         }
         composable("accounts") {
             AccountsScreen(
@@ -115,6 +120,7 @@ private fun HomeScreen(
     onCompose: (Long) -> Unit,
     onManageAccounts: () -> Unit,
     onAddAccount: () -> Unit,
+    onDiagnostics: () -> Unit,
     mainVm: MainViewModel = hiltViewModel(),
 ) {
     val tabs by mainVm.tabs.collectAsStateWithLifecycle()
@@ -135,7 +141,9 @@ private fun HomeScreen(
                 vm = mainVm,
             )
             HomeTab.CALENDAR -> CalendarScreen(bottomBar = bar)
-            HomeTab.SETTINGS -> SettingsScreen(onBack = null, onManageAccounts = onManageAccounts, bottomBar = bar)
+            HomeTab.SETTINGS -> SettingsScreen(
+                onBack = null, onManageAccounts = onManageAccounts, onDiagnostics = onDiagnostics, bottomBar = bar,
+            )
         }
     }
 }

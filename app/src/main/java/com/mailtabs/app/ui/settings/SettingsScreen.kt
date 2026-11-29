@@ -71,6 +71,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Mail
+import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -93,6 +94,7 @@ private const val REPO_URL = "https://github.com/Wikaar/mail-client"
 fun SettingsScreen(
     onBack: (() -> Unit)?,
     onManageAccounts: () -> Unit,
+    onDiagnostics: () -> Unit = {},
     bottomBar: @Composable () -> Unit = {},
     vm: SettingsViewModel = hiltViewModel(),
 ) {
@@ -252,13 +254,11 @@ fun SettingsScreen(
                             title = stringResource(R.string.sync_mode_instant),
                             subtitle = stringResource(R.string.sync_mode_instant_desc),
                             selected = state.syncMode == SyncMode.INSTANT,
-                            enabled = state.notificationsEnabled,
                         ) { vm.setSyncMode(SyncMode.INSTANT) }
                         RadioRow(
                             title = stringResource(R.string.sync_mode_periodic),
                             subtitle = stringResource(R.string.sync_mode_periodic_desc),
                             selected = state.syncMode == SyncMode.PERIODIC,
-                            enabled = state.notificationsEnabled,
                         ) { vm.setSyncMode(SyncMode.PERIODIC) }
                     }
                     if (state.syncMode == SyncMode.INSTANT) {
@@ -274,6 +274,13 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Wikar.colors.divider)
+                    NavRow(
+                        icon = Icons.Default.MonitorHeart,
+                        title = stringResource(R.string.diag_title),
+                        subtitle = stringResource(R.string.diag_subtitle),
+                        onClick = onDiagnostics,
+                    )
                 }
 
                 // ---------- О приложении ----------

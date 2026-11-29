@@ -12,7 +12,8 @@ import javax.inject.Singleton
 /**
  * Включает нужный механизм получения писем по настройкам:
  * «Мгновенно» — foreground-сервис с IMAP IDLE, «Каждые 15 минут» — PeriodicWorkRequest.
- * Если уведомления выключены для всех ящиков — не держит ни сервис, ни периодическую задачу.
+ * «Мгновенно» работает для всех ящиков (даже без уведомлений — чтобы письма сразу были в списке);
+ * периодическая задача нужна только ради уведомлений.
  */
 @Singleton
 class SyncController @Inject constructor(
@@ -24,15 +25,15 @@ class SyncController @Inject constructor(
     /** @param startService false — когда приложение не на экране и запуск FGS запрещён. */
     suspend fun apply(startService: Boolean = true) {
         val s = settings.current()
-        val active = db.accountDao().getAll().any { s.notifyFor(it.id) }
+        val accounts = db.accountDao().getAll()
         when {
-            !active -> {
+            accounts.isEmpty() -> {
                 scheduler.cancelPeriodic()
                 PushService.stop(ctx)
             }
             s.syncMode == SyncMode.PERIODIC -> {
                 PushService.stop(ctx)
-                scheduler.schedulePeriodic()
+                if (accounts.any { s.notifyFor(it.id) }) scheduler.schedulePeriodic() else scheduler.cancelPeriodic()
             }
             else -> {
                 scheduler.cancelPeriodic()

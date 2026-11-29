@@ -39,6 +39,7 @@ import javax.mail.MessagingException
 import javax.mail.UIDFolder
 import javax.mail.internet.InternetAddress
 import javax.mail.internet.MimeMessage
+import javax.mail.internet.MimeUtility
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -303,17 +304,15 @@ class MailRepository @Inject constructor(
             }
 
             val msgs = f.getMessages(max(1, count - WINDOW + 1), count)
-            val fp = FetchProfile().apply {
-                add(FetchProfile.Item.ENVELOPE)
+            // Лёгкий проход: только UID и флаги для всего окна. Тяжёлые заголовки — только для новых писем.
+            f.fetch(msgs, FetchProfile().apply {
                 add(FetchProfile.Item.FLAGS)
-                add(FetchProfile.Item.CONTENT_INFO)
                 add(UIDFolder.FetchProfileItem.UID)
-            }
-            f.fetch(msgs, fp)
+            })
 
             val local = messageDao.flagsForFolder(accountId, folderName).associateBy { it.uid }
             val serverUids = HashSet<Long>()
-            val newOnes = ArrayList<Pair<Message, MessageEntity>>()
+            val newMsgs = ArrayList<Message>()
             val flagChanges = ArrayList<Triple<Long, Boolean, Boolean>>()
             for (m in msgs) {
                 if (m.isExpunged) continue
@@ -323,7 +322,7 @@ class MailRepository @Inject constructor(
                 val flagged = m.isSet(Flags.Flag.FLAGGED)
                 val l = local[uid]
                 if (l == null) {
-                    newOnes += m to toEntity(accountId, folderName, uid, m, seen, flagged)
+                    newMsgs += m
                 } else if (l.seen != seen || l.flagged != flagged) {
                     flagChanges += Triple(uid, seen, flagged)
                 }
@@ -331,30 +330,83 @@ class MailRepository @Inject constructor(
             val minUid = serverUids.minOrNull() ?: 0L
             val removed = local.keys.filter { it >= minUid && it !in serverUids }
 
-            val rowIds = db.withTransaction {
+            db.withTransaction {
                 removed.chunked(500).forEach { messageDao.deleteUids(accountId, folderName, it) }
                 for ((uid, seen, flagged) in flagChanges) messageDao.updateFlags(accountId, folderName, uid, seen, flagged)
-                messageDao.insertAll(newOnes.map { it.second })
             }
-            // Настоящие id строк Room — нужны уведомлениям (кнопки и переход к письму).
-            val inserted = newOnes.mapIndexedNotNull { i, (m, e) ->
-                val id = rowIds.getOrNull(i) ?: -1L
-                if (id > 0) m to e.copy(id = id) else null
-            }
-
-            // Второй проход: превью текста (заголовки уже видны в списке).
-            val withPreview = ArrayList<MessageEntity>(inserted.size)
-            for ((m, e) in inserted.sortedByDescending { it.second.date }) {
-                val preview = runCatching { MailParser.preview(m) }.getOrDefault("")
-                val hasAtt = e.hasAttachments || MailParser.hasAttachments(m)
-                messageDao.setPreview(accountId, folderName, e.uid, preview, hasAtt)
-                withPreview += e.copy(preview = preview, hasAttachments = hasAtt)
-            }
+            val withPreview = insertNew(account, f, folderName, newMsgs.toTypedArray())
             return if (firstSync) emptyList() else withPreview.filter { !it.seen }
         } finally {
             runCatching { f.close(false) }
         }
     }
+
+    /**
+     * Загружает заголовки и превью для [msgs] (писем, которых ещё нет в базе), записывает их
+     * и возвращает записанные строки с настоящими id.
+     */
+    private suspend fun insertNew(
+        account: AccountEntity,
+        f: IMAPFolder,
+        folderName: String,
+        msgs: Array<Message>,
+    ): List<MessageEntity> {
+        if (msgs.isEmpty()) return emptyList()
+        f.fetch(msgs, FetchProfile().apply {
+            add(FetchProfile.Item.ENVELOPE)
+            add(FetchProfile.Item.FLAGS)
+            add(FetchProfile.Item.CONTENT_INFO)
+            add(UIDFolder.FetchProfileItem.UID)
+            // Для цепочек писем.
+            add("References")
+            add("In-Reply-To")
+        })
+        val entities = msgs.filter { !it.isExpunged }.map { m ->
+            m to toEntity(
+                account.id, folderName, f.getUID(m), m,
+                seen = m.isSet(Flags.Flag.SEEN), flagged = m.isSet(Flags.Flag.FLAGGED),
+            )
+        }
+        val rowIds = messageDao.insertAll(entities.map { it.second })
+        // Настоящие id строк Room — нужны уведомлениям (кнопки и переход к письму).
+        val inserted = entities.mapIndexedNotNull { i, (m, e) ->
+            val id = rowIds.getOrNull(i) ?: -1L
+            if (id > 0) m to e.copy(id = id) else null
+        }
+        // Второй проход: превью текста (заголовки уже видны в списке).
+        val withPreview = ArrayList<MessageEntity>(inserted.size)
+        for ((m, e) in inserted.sortedByDescending { it.second.date }) {
+            val preview = runCatching { MailParser.preview(m) }.getOrDefault("")
+            val hasAtt = e.hasAttachments || MailParser.hasAttachments(m)
+            messageDao.setPreview(account.id, folderName, e.uid, preview, hasAtt)
+            withPreview += e.copy(preview = preview, hasAttachments = hasAtt)
+        }
+        return withPreview
+    }
+
+    /**
+     * Быстрая доставка: новые письма, о которых сервер сообщил в IDLE, догружаются через то же
+     * открытое соединение — без нового подключения и без перечитывания всей папки.
+     * Возвращает null, если быстрый путь неприменим (папка ещё не синхронизирована, сменился
+     * UIDVALIDITY, есть неотправленные изменения) — тогда нужна обычная [syncFolder].
+     */
+    suspend fun ingestFromIdle(account: AccountEntity, f: IMAPFolder, added: Array<Message>): List<MessageEntity>? =
+        lock(account.id).withLock {
+            withContext(Dispatchers.IO) {
+                val folderName = f.fullName
+                val stored = folderDao.get(account.id, folderName) ?: return@withContext null
+                if (stored.uidValidity == 0L || stored.uidValidity != f.uidValidity) return@withContext null
+                if (pendingDao.countForFolder(account.id, folderName) > 0) return@withContext null
+                val fresh = insertNew(account, f, folderName, added)
+                runCatching {
+                    folderDao.updateSyncState(
+                        account.id, folderName, f.unreadMessageCount, f.messageCount, f.uidValidity,
+                    )
+                }
+                if (fresh.isNotEmpty()) notifier.notifyNew(account, fresh.filter { !it.seen })
+                fresh
+            }
+        }
 
     private fun toEntity(accountId: Long, folder: String, uid: Long, m: Message, seen: Boolean, flagged: Boolean): MessageEntity {
         val from = m.from?.firstOrNull() as? InternetAddress
@@ -363,6 +415,7 @@ class MailRepository @Inject constructor(
             folder = folder,
             uid = uid,
             messageIdHeader = (m as? MimeMessage)?.messageID,
+            refsHeader = threadRefs(m),
             fromName = from?.personal ?: "",
             fromAddress = from?.address ?: "",
             toList = addresses(m, Message.RecipientType.TO),
@@ -375,6 +428,13 @@ class MailRepository @Inject constructor(
             hasAttachments = runCatching { m.isMimeType("multipart/mixed") }.getOrDefault(false),
         )
     }
+
+    /** References, а если их нет — In-Reply-To: по ним письма собираются в цепочки. */
+    private fun threadRefs(m: Message): String? = runCatching {
+        val refs = m.getHeader("References")?.firstOrNull()
+        val reply = m.getHeader("In-Reply-To")?.firstOrNull()
+        (refs ?: reply)?.let { MimeUtility.unfold(it) }?.trim()?.ifBlank { null }
+    }.getOrNull()
 
     private fun addresses(m: Message, type: Message.RecipientType): String =
         runCatching {

@@ -1,6 +1,7 @@
 package com.mailtabs.app.di
 
 import com.mailtabs.app.data.MailRepository
+import com.mailtabs.app.push.KeepAlive
 import com.mailtabs.app.push.Notifier
 import com.mailtabs.app.push.SyncController
 import dagger.hilt.EntryPoint
@@ -14,4 +15,5 @@ interface AppEntryPoint {
     fun repository(): MailRepository
     fun notifier(): Notifier
     fun syncController(): SyncController
+    fun keepAlive(): KeepAlive
 }

@@ -80,8 +80,12 @@ class AccountViewModel @AssistedInject constructor(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    /** Когда последний раз обновляли с сервера — чтобы не дёргать сервер при каждом повороте экрана. */
+    private var lastRefreshAt = 0L
+
     init {
         repo.unhideAll(accountId)
+        lastRefreshAt = System.currentTimeMillis()
         viewModelScope.launch {
             _refreshing.value = true
             try {
@@ -103,17 +107,27 @@ class AccountViewModel @AssistedInject constructor(
         refresh()
     }
 
-    fun refresh() {
+    /** Приложение снова на экране: тихо обновляем текущую папку, если давно не обновляли. */
+    fun refreshOnResume() {
+        if (_refreshing.value || System.currentTimeMillis() - lastRefreshAt < RESUME_REFRESH_GAP_MS) return
+        refresh(silent = true)
+    }
+
+    fun refresh() = refresh(silent = false)
+
+    private fun refresh(silent: Boolean) {
+        lastRefreshAt = System.currentTimeMillis()
         val folder = _folder.value
         viewModelScope.launch {
-            _refreshing.value = true
+            // Тихое обновление не крутит индикатор и не показывает ошибку сети при каждом открытии.
+            if (!silent) _refreshing.value = true
             try {
                 repo.syncFolder(accountId, folder)
                 if (folders.value.isEmpty()) repo.syncFolders(accountId)
             } catch (e: Exception) {
-                _error.value = e.message ?: e.toString()
+                if (!silent) _error.value = e.message ?: e.toString()
             } finally {
-                _refreshing.value = false
+                if (!silent) _refreshing.value = false
             }
         }
     }
@@ -150,6 +164,8 @@ class AccountViewModel @AssistedInject constructor(
         }
     }
 }
+
+private const val RESUME_REFRESH_GAP_MS = 15_000L
 
 @Composable
 fun accountViewModel(accountId: Long): AccountViewModel =

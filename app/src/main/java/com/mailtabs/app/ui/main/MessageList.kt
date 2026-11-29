@@ -7,6 +7,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,13 +41,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxState
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,7 +53,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +61,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -72,6 +72,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mailtabs.app.R
 import com.mailtabs.app.data.db.FolderEntity
@@ -81,7 +83,6 @@ import com.mailtabs.app.ui.components.EmptyState
 import com.mailtabs.app.ui.components.StarToggle
 import com.mailtabs.app.ui.theme.CardShape
 import com.mailtabs.app.ui.theme.Wikar
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -108,6 +109,9 @@ fun AccountPage(
     var moveFor by remember { mutableStateOf<Long?>(null) }
     val deletedText = stringResource(R.string.message_deleted)
     val undoText = stringResource(R.string.undo)
+
+    // Вернулись в приложение — сразу подтягиваем свежие письма, не дожидаясь IDLE.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { vm.refreshOnResume() }
 
     LaunchedEffect(error) {
         error?.let {
@@ -190,10 +194,23 @@ fun AccountPage(
     }
 }
 
-/** Порог срабатывания свайпа — доля ширины строки. */
-private const val SWIPE_THRESHOLD = 0.38f
+/** Порог срабатывания свайпа — доля ширины строки. Срабатывает только по расстоянию, не по скорости. */
+private const val SWIPE_THRESHOLD = 0.35f
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Во сколько раз горизонтальное смещение должно превышать вертикальное, чтобы начался свайп.
+ * Диагональное движение при прокрутке списка свайпом не считается.
+ */
+private const val SWIPE_DIRECTION_RATIO = 2f
+
+/**
+ * Строка со свайпами. Свой жест вместо SwipeToDismissBox: у стандартного компонента письмо
+ * удаляется и при быстром «броске» пальца (от 125 dp/с) — при прокрутке по диагонали это
+ * срабатывало случайно. Здесь:
+ *  - направление определяется до начала свайпа: если палец пошёл вверх/вниз — это прокрутка;
+ *  - действие срабатывает, только если строку реально дотянули до порога;
+ *  - не дотянули — строка пружинисто возвращается.
+ */
 @Composable
 private fun SwipeableMessageRow(
     m: MessageListItem,
@@ -202,63 +219,96 @@ private fun SwipeableMessageRow(
     onToggleRead: () -> Unit,
     onToggleFlag: () -> Unit,
     onDelete: () -> Unit,
+    swipeEnabled: Boolean = true,
+    leading: (@Composable () -> Unit)? = null,
+    selected: Boolean = false,
 ) {
     val toggle by rememberUpdatedState(onToggleRead)
     val delete by rememberUpdatedState(onDelete)
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val touchSlop = LocalViewConfiguration.current.touchSlop
     var width by remember { mutableIntStateOf(0) }
-    /** Небольшой «отскок» строки после возврата на место (прочитано/непрочитано). */
-    val bounce = remember { Animatable(0f) }
-    lateinit var state: SwipeToDismissBoxState
-    state = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            when (value) {
-                // Справа налево — в Корзину: строка уезжает и плавно исчезает из списка.
-                SwipeToDismissBoxValue.EndToStart -> { delete(); true }
-                // Слева направо — прочитано/непрочитано: строка пружинисто возвращается.
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    toggle()
-                    scope.launch {
-                        snapshotFlow { state.offsetOrZero() }.first { abs(it) < 2f }
-                        bounce.animateTo(
-                            targetValue = 0f,
-                            animationSpec = spring(dampingRatio = 0.4f, stiffness = Spring.StiffnessMedium),
-                            initialVelocity = -1800f,
-                        )
-                    }
-                    false
-                }
-                SwipeToDismissBoxValue.Settled -> false
-            }
-        },
-        positionalThreshold = { it * SWIPE_THRESHOLD },
-    )
+    val offset = remember { Animatable(0f) }
     // TalkBack: действия свайпов доступны как пользовательские действия.
     val readLabel = stringResource(if (m.seen) R.string.mark_unread else R.string.mark_read)
     val deleteLabel = stringResource(R.string.delete)
     val ext = Wikar.colors
     val scheme = MaterialTheme.colorScheme
-    SwipeToDismissBox(
-        state = state,
-        modifier = Modifier
+    Box(
+        Modifier
             .padding(horizontal = 12.dp, vertical = 4.dp)
             .clip(CardShape)
             .onSizeChanged { width = it.width }
             .semantics {
-                customActions = listOf(
-                    CustomAccessibilityAction(readLabel) { toggle(); true },
-                    CustomAccessibilityAction(deleteLabel) { delete(); true },
-                )
-            },
-        backgroundContent = {
-            val offset = state.offsetOrZero()
-            val fraction = if (width > 0) (abs(offset) / width).coerceIn(0f, 1f) else 0f
-            val reached = fraction >= SWIPE_THRESHOLD
-            // Вибрация в момент достижения порога срабатывания.
-            LaunchedEffect(reached) {
-                if (reached) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (swipeEnabled) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(readLabel) { toggle(); true },
+                        CustomAccessibilityAction(deleteLabel) { delete(); true },
+                    )
+                }
             }
+            .pointerInput(swipeEnabled, touchSlop) {
+                if (!swipeEnabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointer = down.id
+                    var dx = 0f
+                    var dy = 0f
+                    // 1. Определяем направление.
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == pointer } ?: return@awaitEachGesture
+                        if (!change.pressed || change.isConsumed) return@awaitEachGesture
+                        val d = change.positionChange()
+                        dx += d.x
+                        dy += d.y
+                        // Палец пошёл вверх/вниз — это прокрутка списка, свайп не начинаем.
+                        if (abs(dy) > touchSlop && abs(dy) * SWIPE_DIRECTION_RATIO > abs(dx)) return@awaitEachGesture
+                        if (abs(dx) > touchSlop && abs(dx) > abs(dy) * SWIPE_DIRECTION_RATIO) {
+                            change.consume()
+                            break
+                        }
+                    }
+                    // 2. Тянем строку за пальцем.
+                    var current = offset.value
+                    val limit = width.toFloat()
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == pointer } ?: break
+                        if (!change.pressed) break
+                        current = (current + change.positionChange().x).coerceIn(-limit, limit)
+                        change.consume()
+                        val target = current
+                        scope.launch { offset.snapTo(target) }
+                    }
+                    // 3. Отпустили: решаем только по расстоянию.
+                    when {
+                        limit > 0f && current <= -limit * SWIPE_THRESHOLD -> scope.launch {
+                            // Справа налево — в Корзину: строка уезжает и плавно исчезает из списка.
+                            offset.animateTo(-limit, tween(durationMillis = 160))
+                            delete()
+                        }
+                        limit > 0f && current >= limit * SWIPE_THRESHOLD -> {
+                            // Слева направо — прочитано/непрочитано: строка пружинисто возвращается.
+                            toggle()
+                            scope.launch {
+                                offset.animateTo(0f, spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow))
+                            }
+                        }
+                        else -> scope.launch {
+                            offset.animateTo(0f, spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium))
+                        }
+                    }
+                }
+            },
+    ) {
+        val value = offset.value
+        val fraction = if (width > 0) (abs(value) / width).coerceIn(0f, 1f) else 0f
+        val reached = fraction >= SWIPE_THRESHOLD
+        // Вибрация в момент достижения порога срабатывания.
+        LaunchedEffect(reached) {
+            if (reached) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        if (value != 0f) {
             val iconScale by animateFloatAsState(
                 targetValue = if (reached) 1.35f else 0.85f,
                 animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
@@ -266,51 +316,52 @@ private fun SwipeableMessageRow(
             )
             // Фон проявляется по мере свайпа и становится полностью непрозрачным у порога.
             val reveal = (fraction / SWIPE_THRESHOLD).coerceIn(0f, 1f)
-            val (color, icon, align) = when {
-                offset < 0f -> Triple(ext.swipeDelete, Icons.Default.Delete, Alignment.CenterEnd)
-                offset > 0f -> Triple(
+            val (color, icon, align) = if (value < 0f) {
+                Triple(ext.swipeDelete, Icons.Default.Delete, Alignment.CenterEnd)
+            } else {
+                Triple(
                     scheme.primaryContainer,
                     if (m.seen) Icons.Default.MarkEmailUnread else Icons.Default.MarkEmailRead,
                     Alignment.CenterStart,
                 )
-                else -> Triple(Color.Transparent, null, Alignment.Center)
             }
             Box(
                 Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .background(color.copy(alpha = color.alpha * reveal))
                     .padding(horizontal = 24.dp),
                 contentAlignment = align,
             ) {
-                if (icon != null) {
-                    Icon(
-                        icon,
-                        contentDescription = null,
-                        tint = if (offset < 0f) ext.onSwipeDelete else scheme.onPrimaryContainer,
-                        modifier = Modifier.graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
-                            alpha = reveal
-                        },
-                    )
-                }
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = if (value < 0f) ext.onSwipeDelete else scheme.onPrimaryContainer,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                        alpha = reveal
+                    },
+                )
             }
-        },
-    ) {
-        Box(Modifier.graphicsLayer { translationX = bounce.value }) {
-            MessageRow(m, onClick, onLongClick, onToggleFlag)
+        }
+        Box(Modifier.graphicsLayer { translationX = offset.value }) {
+            MessageRow(m, onClick, onLongClick, onToggleFlag, leading = leading, selected = selected)
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-private fun SwipeToDismissBoxState.offsetOrZero(): Float =
-    runCatching { requireOffset() }.getOrDefault(0f).let { if (it.isNaN()) 0f else it }
-
 /** Строка письма, плотность Comfortable: аватар, отправитель + время, тема, превью в 2 строки. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageRow(m: MessageListItem, onClick: () -> Unit, onLongClick: () -> Unit, onToggleFlag: () -> Unit) {
+private fun MessageRow(
+    m: MessageListItem,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onToggleFlag: () -> Unit,
+    /** Вместо аватара (галочка в режиме выбора). */
+    leading: (@Composable () -> Unit)? = null,
+    selected: Boolean = false,
+) {
     val unread = !m.seen
     val name = m.fromName.ifBlank { m.fromAddress }.ifBlank { stringResource(R.string.no_sender) }
     val locale = currentLocale()
@@ -320,12 +371,18 @@ private fun MessageRow(m: MessageListItem, onClick: () -> Unit, onLongClick: () 
             .fillMaxWidth()
             .heightIn(min = 88.dp)
             // Непрочитанные — чуть более светлая карточка; цвет не единственный признак (ещё точка и жирный шрифт).
-            .background(if (unread) scheme.surfaceContainerHigh else scheme.surfaceContainer)
+            .background(
+                when {
+                    selected -> scheme.secondaryContainer
+                    unread -> scheme.surfaceContainerHigh
+                    else -> scheme.surfaceContainer
+                }
+            )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(start = 14.dp, end = 4.dp, top = 14.dp, bottom = 6.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Avatar(name, m.fromAddress)
+        if (leading != null) leading() else Avatar(name, m.fromAddress)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
