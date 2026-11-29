@@ -196,7 +196,7 @@ fun ComposeScreen(onBack: () -> Unit, vm: ComposeViewModel = hiltViewModel()) {
                                             }
                                         },
                                         leadingIcon = { Avatar(a.name, a.email, size = 28.dp) },
-                                        onClick = { vm.fromId = a.id; expanded = false },
+                                        onClick = { vm.selectFrom(a.id); expanded = false },
                                     )
                                 }
                             }

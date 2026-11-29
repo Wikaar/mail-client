@@ -3,6 +3,7 @@ package com.mailtabs.app.di
 import android.content.Context
 import androidx.room.Room
 import com.mailtabs.app.data.db.AppDatabase
+import com.mailtabs.app.data.db.Migrations
 import com.mailtabs.app.data.notes.NotesDatabase
 import dagger.Module
 import dagger.Provides
@@ -18,6 +19,7 @@ object AppModule {
     @Singleton
     fun database(@ApplicationContext context: Context): AppDatabase =
         Room.databaseBuilder(context, AppDatabase::class.java, "mail.db")
+            .addMigrations(*Migrations.ALL)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
 

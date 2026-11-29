@@ -62,6 +62,7 @@ data class AccountForm(
     val smtpSecurity: Security = Security.SSL,
     val saveSentCopy: Boolean = true,
     val preset: Preset = Preset.CUSTOM,
+    val signature: String = "",
 )
 
 @HiltViewModel
@@ -90,6 +91,7 @@ class AccountEditViewModel @Inject constructor(
                     password = "", imapHost = a.imapHost, imapPort = a.imapPort.toString(),
                     imapSecurity = a.imapSecurity, smtpHost = a.smtpHost, smtpPort = a.smtpPort.toString(),
                     smtpSecurity = a.smtpSecurity, saveSentCopy = a.saveSentCopy,
+                    signature = a.signature,
                 )
             }
         }
@@ -134,6 +136,7 @@ class AccountEditViewModel @Inject constructor(
             username = f.username.ifBlank { f.email }.trim(),
             encryptedPassword = "",
             saveSentCopy = f.saveSentCopy,
+            signature = f.signature.trimEnd(),
         )
     }
 

@@ -1,5 +1,9 @@
 package com.mailtabs.app.ui.main
 
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material.icons.filled.Search
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -118,6 +122,18 @@ fun MainScreen(
     val currentFolder by currentVm.currentFolder.collectAsStateWithLifecycle()
     val currentFolderName by currentVm.folderName.collectAsStateWithLifecycle()
     val currentOnlyFlagged by currentVm.onlyFlagged.collectAsStateWithLifecycle()
+    val selected by currentVm.selected.collectAsStateWithLifecycle()
+    val query by currentVm.query.collectAsStateWithLifecycle()
+    val currentMessages by currentVm.messages.collectAsStateWithLifecycle()
+    val currentFolders by currentVm.folders.collectAsStateWithLifecycle()
+    val selectionMode = selected.isNotEmpty()
+    var moveSelected by remember { mutableStateOf(false) }
+    val deletedManyText = stringResource(R.string.messages_deleted, selected.size)
+    val undoText = stringResource(R.string.undo)
+
+    // «Назад» сначала снимает выбор, потом закрывает поиск.
+    BackHandler(enabled = selectionMode) { currentVm.clearSelection() }
+    BackHandler(enabled = !selectionMode && query != null) { currentVm.closeSearch() }
 
     LaunchedEffect(openAccountId, tabs) {
         if (openAccountId != null) {
@@ -131,29 +147,8 @@ fun MainScreen(
     var topMenu by remember { mutableStateOf(false) }
     var deleteAllFor by remember { mutableStateOf<Long?>(null) }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        // Жест открытия выключен, чтобы не мешать свайпу по строкам писем.
-        gesturesEnabled = drawerState.isOpen,
-        drawerContent = {
-            ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                FolderDrawer(
-                    accountName = current.name,
-                    vm = currentVm,
-                    onSelect = {
-                        currentVm.selectFolder(it)
-                        scope.launch { drawerState.close() }
-                    },
-                    onManageAccounts = {
-                        scope.launch { drawerState.close() }
-                        onManageAccounts()
-                    },
-                )
-            }
-        },
-    ) {
-        Scaffold(
-            topBar = {
+    @Composable
+    fun NormalTopBar() {
                 Column {
                     TopAppBar(
                         title = {
@@ -187,6 +182,9 @@ fun MainScreen(
                             }
                         },
                         actions = {
+                            IconButton(onClick = currentVm::openSearch) {
+                                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.search))
+                            }
                             IconButton(onClick = currentVm::toggleOnlyFlagged) {
                                 Icon(
                                     Icons.Default.Star,
@@ -226,9 +224,71 @@ fun MainScreen(
                         )
                     }
                 }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        // Жест открытия выключен, чтобы не мешать свайпу по строкам писем.
+        gesturesEnabled = drawerState.isOpen,
+        drawerContent = {
+            ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+                FolderDrawer(
+                    accountName = current.name,
+                    vm = currentVm,
+                    onSelect = {
+                        currentVm.selectFolder(it)
+                        scope.launch { drawerState.close() }
+                    },
+                    onManageAccounts = {
+                        scope.launch { drawerState.close() }
+                        onManageAccounts()
+                    },
+                )
+            }
+        },
+    ) {
+        Scaffold(
+            topBar = {
+                when {
+                    selectionMode -> SelectionTopBar(
+                        count = selected.count { id -> currentMessages.any { it.id == id } },
+                        hasUnread = currentMessages.any { it.id in selected && !it.seen },
+                        allFlagged = currentMessages.filter { it.id in selected }.let { l -> l.isNotEmpty() && l.all { it.flagged } },
+                        onClose = currentVm::clearSelection,
+                        onSelectAll = currentVm::selectAll,
+                        onReadToggle = currentVm::markSelectedReadToggle,
+                        onFlagToggle = currentVm::flagSelectedToggle,
+                        onMove = { moveSelected = true },
+                        onDelete = {
+                            val text = deletedManyText
+                            val ids = currentVm.hideSelected()
+                            val vmForUndo = currentVm
+                            scope.launch {
+                                snackbar.currentSnackbarData?.dismiss()
+                                var undone = false
+                                try {
+                                    undone = snackbar.showSnackbar(
+                                        message = text,
+                                        actionLabel = undoText,
+                                        duration = SnackbarDuration.Short,
+                                    ) == SnackbarResult.ActionPerformed
+                                } finally {
+                                    if (undone) vmForUndo.undoHideMany(ids) else vmForUndo.commitDeleteMany(ids)
+                                }
+                            }
+                        },
+                    )
+                    query != null -> SearchTopBar(
+                        query = query.orEmpty(),
+                        accountName = current.name,
+                        onQuery = currentVm::setQuery,
+                        onClose = currentVm::closeSearch,
+                    )
+                    else -> NormalTopBar()
+                }
             },
             floatingActionButton = {
-                ExtendedFloatingActionButton(
+                if (!selectionMode && query == null) ExtendedFloatingActionButton(
                     onClick = { onCompose(current.id) },
                     icon = { Icon(Icons.Default.Edit, contentDescription = null) },
                     text = { Text(stringResource(R.string.compose)) },
@@ -253,6 +313,14 @@ fun MainScreen(
                 )
             }
         }
+    }
+
+    if (moveSelected) {
+        MoveToFolderDialog(
+            folders = currentFolders.filter { it.selectable && it.fullName != currentFolderName },
+            onPick = { target -> currentVm.moveSelected(target); moveSelected = false },
+            onDismiss = { moveSelected = false },
+        )
     }
 
     deleteAllFor?.let { accountId ->

@@ -1,5 +1,7 @@
 package com.mailtabs.app.data.db
 
+import androidx.room.ColumnInfo
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -30,6 +32,9 @@ data class AccountEntity(
     val encryptedPassword: String,
     val saveSentCopy: Boolean = true,
     val position: Int = 0,
+    /** Подпись, подставляется в новые письма, ответы и пересылки (с версии базы 2). */
+    @ColumnInfo(defaultValue = "")
+    val signature: String = "",
 )
 
 @Entity(
@@ -153,4 +158,10 @@ data class MessageListItem(
     val seen: Boolean,
     val flagged: Boolean,
     val hasAttachments: Boolean,
+)
+
+/** Строка для поиска: элемент списка + получатели (по ним тоже ищем). */
+data class SearchableMessage(
+    @Embedded val item: MessageListItem,
+    val toList: String,
 )

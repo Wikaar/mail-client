@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -105,8 +106,14 @@ fun AccountPage(
     val folderName by vm.folderName.collectAsStateWithLifecycle()
     val onlyFlagged by vm.onlyFlagged.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
+    val selected by vm.selected.collectAsStateWithLifecycle()
+    val query by vm.query.collectAsStateWithLifecycle()
+    val serverSearch by vm.serverSearch.collectAsStateWithLifecycle()
+    val currentFolder by vm.currentFolder.collectAsStateWithLifecycle()
+    val selectionMode = selected.isNotEmpty()
+    val searching = !query.isNullOrBlank()
+    val folderByName = remember(folders) { folders.associateBy { it.fullName } }
     val scope = rememberCoroutineScope()
-    var moveFor by remember { mutableStateOf<Long?>(null) }
     val deletedText = stringResource(R.string.message_deleted)
     val undoText = stringResource(R.string.undo)
 
@@ -131,18 +138,37 @@ fun AccountPage(
             // Снизу — место под FAB, чтобы он не закрывал последнее письмо.
             contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
         ) {
+            if (searching) {
+                item(key = "search_header") {
+                    SearchHeader(
+                        found = messages.size,
+                        folderTitle = folderTitle(currentFolder, folderName),
+                        state = serverSearch,
+                        onServerSearch = vm::searchOnServer,
+                    )
+                }
+            }
             if (messages.isEmpty()) {
                 item(key = "empty") {
                     EmptyState(
-                        icon = if (onlyFlagged) Icons.Outlined.StarOutline else Icons.Outlined.Inbox,
+                        icon = when {
+                            searching -> Icons.Outlined.SearchOff
+                            onlyFlagged -> Icons.Outlined.StarOutline
+                            else -> Icons.Outlined.Inbox
+                        },
                         title = stringResource(
                             when {
+                                searching -> R.string.search_nothing
                                 refreshing -> R.string.loading
                                 onlyFlagged -> R.string.no_important_messages
                                 else -> R.string.no_messages
                             }
                         ),
-                        text = if (refreshing) null else stringResource(R.string.no_messages_hint),
+                        text = when {
+                            searching -> stringResource(R.string.search_nothing_hint)
+                            refreshing -> null
+                            else -> stringResource(R.string.no_messages_hint)
+                        },
                         modifier = Modifier.animateItem(),
                     )
                 }
@@ -156,10 +182,19 @@ fun AccountPage(
                         fadeOutSpec = tween(durationMillis = 280),
                     )
                 ) {
+                    val isSelected = m.id in selected
                     SwipeableMessageRow(
                         m = m,
-                        onClick = { onOpenMessage(m.id) },
-                        onLongClick = { moveFor = m.id },
+                        // В режиме выбора касание выбирает письмо, а не открывает его.
+                        onClick = { if (selectionMode) vm.toggleSelected(m.id) else onOpenMessage(m.id) },
+                        onLongClick = { vm.toggleSelected(m.id) },
+                        swipeEnabled = !selectionMode,
+                        selected = isSelected,
+                        folderLabel = if (searching) folderTitle(folderByName[m.folder], m.folder) else null,
+                        leading = {
+                            val name = m.fromName.ifBlank { m.fromAddress }.ifBlank { stringResource(R.string.no_sender) }
+                            SelectableAvatar(name, m.fromAddress, isSelected) { vm.toggleSelected(m.id) }
+                        },
                         onToggleRead = { vm.toggleSeen(m.id) },
                         onToggleFlag = { vm.toggleFlagged(m.id) },
                         onDelete = {
@@ -183,14 +218,6 @@ fun AccountPage(
                 }
             }
         }
-    }
-
-    moveFor?.let { id ->
-        MoveToFolderDialog(
-            folders = folders.filter { it.selectable && it.fullName != folderName },
-            onPick = { target -> vm.move(id, target); moveFor = null },
-            onDismiss = { moveFor = null },
-        )
     }
 }
 
@@ -222,6 +249,7 @@ private fun SwipeableMessageRow(
     swipeEnabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
     selected: Boolean = false,
+    folderLabel: String? = null,
 ) {
     val toggle by rememberUpdatedState(onToggleRead)
     val delete by rememberUpdatedState(onDelete)
@@ -345,7 +373,7 @@ private fun SwipeableMessageRow(
             }
         }
         Box(Modifier.graphicsLayer { translationX = offset.value }) {
-            MessageRow(m, onClick, onLongClick, onToggleFlag, leading = leading, selected = selected)
+            MessageRow(m, onClick, onLongClick, onToggleFlag, leading = leading, selected = selected, folderLabel = folderLabel)
         }
     }
 }
@@ -361,6 +389,8 @@ private fun MessageRow(
     /** Вместо аватара (галочка в режиме выбора). */
     leading: (@Composable () -> Unit)? = null,
     selected: Boolean = false,
+    /** Папка письма — в результатах поиска по всему ящику. */
+    folderLabel: String? = null,
 ) {
     val unread = !m.seen
     val name = m.fromName.ifBlank { m.fromAddress }.ifBlank { stringResource(R.string.no_sender) }
@@ -416,6 +446,15 @@ private fun MessageRow(
                 )
             }
             Spacer(Modifier.size(2.dp))
+            if (folderLabel != null) {
+                Text(
+                    folderLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = scheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 m.subject.ifBlank { stringResource(R.string.no_subject) },
                 style = MaterialTheme.typography.bodyLarge,

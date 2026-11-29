@@ -262,6 +262,27 @@ fun AccountEditScreen(onDone: () -> Unit, vm: AccountEditViewModel = hiltViewMod
                     }
                 }
 
+                SectionLabel(stringResource(R.string.signature))
+                SectionCard {
+                    Column(Modifier.padding(16.dp)) {
+                        OutlinedTextField(
+                            f.signature, { upd { copy(signature = it) } },
+                            label = { Text(stringResource(R.string.signature)) },
+                            placeholder = { Text(stringResource(R.string.signature_placeholder)) },
+                            minLines = 3,
+                            maxLines = 8,
+                            shape = InputShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            stringResource(R.string.signature_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                }
+
                 SectionLabel(stringResource(R.string.incoming_imap))
                 SectionCard {
                     ServerFields(

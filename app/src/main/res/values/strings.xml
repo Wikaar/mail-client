@@ -269,4 +269,22 @@
     <string name="diag_ago_sec">%d s ago</string>
     <string name="diag_ago_min">%d min ago</string>
     <string name="diag_ago_hour">%d h ago</string>
+    <string name="selected_count">Selected: %d</string>
+    <string name="selection_cancel">Cancel selection</string>
+    <string name="select_all">Select all</string>
+    <string name="search">Search</string>
+    <string name="search_hint">Search in %s</string>
+    <string name="search_clear">Clear</string>
+    <string name="search_found_local">On the phone: %d</string>
+    <string name="search_server_found">On the server in “%1$s”: %2$d</string>
+    <string name="search_on_server">Search on server</string>
+    <string name="search_nothing">Nothing found</string>
+    <string name="search_nothing_hint">Searched sender, recipients, subject and preview of messages on the phone. Try “Search on server” — it also looks in message text.</string>
+    <string name="state_selected">Selected</string>
+    <string name="state_not_selected">Not selected</string>
+    <string name="select_message">Select message</string>
+    <string name="messages_deleted">Messages deleted: %d</string>
+    <string name="signature">Signature</string>
+    <string name="signature_placeholder">Best regards,\nWikar</string>
+    <string name="signature_hint">Added to new messages, replies and forwards from this mailbox.</string>
 </resources>

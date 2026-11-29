@@ -37,6 +37,12 @@ import javax.mail.FolderNotFoundException
 import javax.mail.Message
 import javax.mail.MessagingException
 import javax.mail.UIDFolder
+import javax.mail.search.BodyTerm
+import javax.mail.search.FromStringTerm
+import javax.mail.search.OrTerm
+import javax.mail.search.RecipientStringTerm
+import javax.mail.search.SearchTerm
+import javax.mail.search.SubjectTerm
 import javax.mail.internet.InternetAddress
 import javax.mail.internet.MimeMessage
 import javax.mail.internet.MimeUtility
@@ -44,6 +50,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -594,6 +601,97 @@ class MailRepository @Inject constructor(
         folderDao.setCounts(accountId, folder, 0, 0)
     }
 
+    // ---------- Несколько писем сразу (режим выбора) ----------
+
+    /** Действия над выбранными письмами: всё уходит в очередь и отправляется на сервер за одно подключение. */
+    fun setSeenMany(ids: Collection<Long>, seen: Boolean) = scope.launch {
+        for (m in messageDao.getMany(ids.toList())) setSeen(m, seen)
+    }
+
+    fun setFlaggedMany(ids: Collection<Long>, flagged: Boolean) = scope.launch {
+        for (m in messageDao.getMany(ids.toList())) {
+            if (m.flagged == flagged) continue
+            messageDao.setFlagged(m.id, flagged)
+            enqueue(
+                PendingActionEntity(
+                    accountId = m.accountId,
+                    type = if (flagged) ActionType.SET_FLAGGED else ActionType.SET_UNFLAGGED,
+                    folder = m.folder, uid = m.uid,
+                )
+            )
+        }
+    }
+
+    fun setHiddenMany(ids: Collection<Long>, hidden: Boolean) = scope.launch {
+        messageDao.setHiddenMany(ids.toList(), hidden)
+    }
+
+    fun deleteMany(ids: Collection<Long>) = scope.launch {
+        for (id in ids) deleteMessageNow(id)
+    }
+
+    fun moveMany(ids: Collection<Long>, target: String) = scope.launch {
+        for (m in messageDao.getMany(ids.toList())) {
+            if (m.folder == target) continue
+            enqueue(PendingActionEntity(accountId = m.accountId, type = ActionType.MOVE, folder = m.folder, uid = m.uid, targetFolder = target))
+            removeLocal(m)
+            folderDao.adjustCounts(m.accountId, target, if (m.seen) 0 else 1, 1)
+        }
+    }
+
+    // ---------- Поиск ----------
+
+    /**
+     * Поиск по письмам ящика на телефоне (все папки): тема, отправитель, получатели, превью.
+     * Без учёта регистра, в том числе для кириллицы. Слова запроса ищутся по отдельности.
+     */
+    fun search(accountId: Long, query: String): Flow<List<MessageListItem>> {
+        val words = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        return messageDao.observeSearchable(accountId).map { rows ->
+            if (words.isEmpty()) emptyList()
+            else rows.asSequence().filter { r ->
+                val i = r.item
+                words.all { w ->
+                    i.subject.contains(w, true) || i.fromName.contains(w, true) || i.fromAddress.contains(w, true) ||
+                        r.toList.contains(w, true) || i.preview.contains(w, true)
+                }
+            }.map { it.item }.take(SEARCH_LIMIT).toList()
+        }.flowOn(Dispatchers.Default)
+    }
+
+    /**
+     * Поиск на сервере (IMAP SEARCH) в папке: по теме, отправителю, получателю и тексту письма.
+     * Найденные письма, которых нет на телефоне, загружаются в базу и сразу видны в локальном поиске.
+     * @return сколько писем нашёл сервер.
+     */
+    suspend fun searchServer(accountId: Long, folderName: String, query: String): Int = lock(accountId).withLock {
+        val account = accountDao.get(accountId) ?: return@withLock 0
+        val q = query.trim()
+        if (q.isEmpty()) return@withLock 0
+        withStore(account) { store ->
+            val f = store.getFolder(folderName) as IMAPFolder
+            f.open(Folder.READ_ONLY)
+            try {
+                val term = OrTerm(
+                    arrayOf<SearchTerm>(
+                        SubjectTerm(q), FromStringTerm(q),
+                        RecipientStringTerm(Message.RecipientType.TO, q), BodyTerm(q),
+                    )
+                )
+                val found = f.search(term)
+                if (found.isEmpty()) return@withStore 0
+                val newest = found.takeLast(SERVER_SEARCH_LIMIT).toTypedArray()
+                f.fetch(newest, FetchProfile().apply { add(UIDFolder.FetchProfileItem.UID) })
+                val known = messageDao.uids(accountId, folderName).toHashSet()
+                val missing = newest.filter { !it.isExpunged && f.getUID(it) !in known }.toTypedArray()
+                insertNew(account, f, folderName, missing)
+                found.size
+            } finally {
+                runCatching { f.close(false) }
+            }
+        }
+    }
+
     private suspend fun trashTarget(accountId: Long): String =
         folderDao.byRole(accountId, FolderRole.TRASH.name)?.fullName ?: ImapOps.TRASH_TOKEN
 
@@ -742,5 +840,7 @@ class MailRepository @Inject constructor(
 
     companion object {
         const val WINDOW = 150
+        const val SEARCH_LIMIT = 300
+        const val SERVER_SEARCH_LIMIT = 100
     }
 }

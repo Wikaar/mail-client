@@ -91,8 +91,39 @@ class ComposeViewModel @Inject constructor(
         viewModelScope.launch {
             if (fromId <= 0) fromId = repo.allAccounts().firstOrNull()?.id ?: -1L
             if (refId > 0) prefill()
+            if (mode == "reply" || mode == "replyAll" || mode == "forward") quoteText = body
+            // В черновике подпись уже есть в тексте.
+            if (mode != "draft") applySignature(fromId)
             initial = fingerprint()
         }
+    }
+
+    /** Блок подписи, вставленный в текст, — чтобы заменить его при смене ящика-отправителя. */
+    private var signatureBlock: String = ""
+    /** Цитата ответа или пересылки, как она была вставлена. */
+    private var quoteText: String = ""
+
+    private suspend fun applySignature(accountId: Long) {
+        val sig = repo.getAccount(accountId)?.signature?.trim().orEmpty()
+        val block = if (sig.isEmpty()) "" else "\n\n-- \n$sig"
+        body = when {
+            // Подпись уже стоит — меняем на подпись другого ящика.
+            signatureBlock.isNotEmpty() && body.contains(signatureBlock) -> body.replaceFirst(signatureBlock, block)
+            block.isEmpty() -> body
+            else -> {
+                // Подпись — над цитатой ответа/пересылки, как принято; в новом письме — в конце текста.
+                val quoteAt = if (quoteText.isNotEmpty()) body.indexOf(quoteText) else -1
+                if (quoteAt >= 0) body.substring(0, quoteAt) + block + body.substring(quoteAt) else body + block
+            }
+        }
+        signatureBlock = block
+    }
+
+    /** Смена ящика-отправителя — вместе с ним меняется подпись. */
+    fun selectFrom(accountId: Long) {
+        if (accountId == fromId) return
+        fromId = accountId
+        if (mode != "draft") viewModelScope.launch { applySignature(accountId) }
     }
 
     private fun fingerprint() = listOf(fromId, to, cc, subject, body, attachments.map { it.id }).toString()

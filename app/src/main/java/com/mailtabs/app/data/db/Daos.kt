@@ -126,6 +126,25 @@ interface MessageDao {
     @Query("SELECT MAX(uid) FROM messages WHERE accountId = :accountId AND folder = :folder")
     suspend fun maxUid(accountId: Long, folder: String): Long?
 
+    /**
+     * Все письма ящика для поиска. Фильтрация — в Kotlin: LIKE в SQLite не различает регистр
+     * только для латиницы, а искать нужно и по-русски.
+     */
+    @Query(
+        "SELECT id, accountId, folder, uid, fromName, fromAddress, subject, preview, date, seen, flagged, hasAttachments, toList " +
+            "FROM messages WHERE accountId = :accountId AND hidden = 0 ORDER BY date DESC"
+    )
+    fun observeSearchable(accountId: Long): Flow<List<SearchableMessage>>
+
+    @Query("SELECT uid FROM messages WHERE accountId = :accountId AND folder = :folder")
+    suspend fun uids(accountId: Long, folder: String): List<Long>
+
+    @Query("SELECT * FROM messages WHERE id IN (:ids)")
+    suspend fun getMany(ids: List<Long>): List<MessageEntity>
+
+    @Query("UPDATE messages SET hidden = :hidden WHERE id IN (:ids)")
+    suspend fun setHiddenMany(ids: List<Long>, hidden: Boolean)
+
     @Query("SELECT COUNT(*) FROM messages WHERE accountId = :accountId AND folder = :folder AND hidden = 0")
     suspend fun count(accountId: Long, folder: String): Int
 }

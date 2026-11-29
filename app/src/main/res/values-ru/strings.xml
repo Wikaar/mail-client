@@ -267,4 +267,22 @@
     <string name="diag_ago_sec">%d с назад</string>
     <string name="diag_ago_min">%d мин назад</string>
     <string name="diag_ago_hour">%d ч назад</string>
+    <string name="selected_count">Выбрано: %d</string>
+    <string name="selection_cancel">Отменить выбор</string>
+    <string name="select_all">Выбрать все</string>
+    <string name="search">Поиск</string>
+    <string name="search_hint">Поиск в %s</string>
+    <string name="search_clear">Очистить</string>
+    <string name="search_found_local">На телефоне: %d</string>
+    <string name="search_server_found">На сервере в «%1$s»: %2$d</string>
+    <string name="search_on_server">Искать на сервере</string>
+    <string name="search_nothing">Ничего не найдено</string>
+    <string name="search_nothing_hint">Искали в отправителе, получателях, теме и начале писем на телефоне. Попробуйте «Искать на сервере» — там поиск и по тексту письма.</string>
+    <string name="state_selected">Выбрано</string>
+    <string name="state_not_selected">Не выбрано</string>
+    <string name="select_message">Выбрать письмо</string>
+    <string name="messages_deleted">Удалено писем: %d</string>
+    <string name="signature">Подпись</string>
+    <string name="signature_placeholder">С уважением,\nWikar</string>
+    <string name="signature_hint">Добавляется в новые письма, ответы и пересылки из этого ящика.</string>
 </resources>

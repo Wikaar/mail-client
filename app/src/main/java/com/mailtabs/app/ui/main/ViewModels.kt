@@ -15,6 +15,8 @@ import dagger.assisted.AssistedFactory
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -66,10 +68,120 @@ class AccountViewModel @AssistedInject constructor(
     /** Фильтр «Только важные» (звёздочка). */
     val onlyFlagged: StateFlow<Boolean> = _onlyFlagged.asStateFlow()
 
+    // ---------- Поиск ----------
+
+    private val _query = MutableStateFlow<String?>(null)
+    /** null — поиск закрыт; строка — открыт (может быть пустой). */
+    val query: StateFlow<String?> = _query.asStateFlow()
+
+    private val _serverSearch = MutableStateFlow<ServerSearchState>(ServerSearchState.Idle)
+    val serverSearch: StateFlow<ServerSearchState> = _serverSearch.asStateFlow()
+
+    @OptIn(FlowPreview::class)
+    private val debouncedQuery = _query.debounce { if (it.isNullOrBlank()) 0L else 200L }
+
     val messages: StateFlow<List<MessageListItem>> =
-        combine(_folder.flatMapLatest { repo.messages(accountId, it) }, _onlyFlagged) { list, only ->
-            if (only) list.filter { it.flagged } else list
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        combine(_folder, debouncedQuery) { folder, q -> folder to q }
+            .flatMapLatest { (folder, q) ->
+                // Пока поиск открыт и запрос не пустой — в списке результаты по всему ящику.
+                if (q.isNullOrBlank()) repo.messages(accountId, folder) else repo.search(accountId, q)
+            }
+            .combine(_onlyFlagged) { list, only -> if (only) list.filter { it.flagged } else list }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun openSearch() {
+        if (_query.value == null) _query.value = ""
+        clearSelection()
+    }
+
+    fun closeSearch() {
+        _query.value = null
+        _serverSearch.value = ServerSearchState.Idle
+    }
+
+    fun setQuery(q: String) {
+        _query.value = q
+        _serverSearch.value = ServerSearchState.Idle
+    }
+
+    /** «Искать на сервере» — в текущей папке, в том числе в письмах, которых нет на телефоне. */
+    fun searchOnServer() {
+        val q = _query.value?.trim().orEmpty()
+        if (q.isEmpty() || _serverSearch.value == ServerSearchState.Running) return
+        val folder = _folder.value
+        _serverSearch.value = ServerSearchState.Running
+        viewModelScope.launch {
+            _serverSearch.value = try {
+                ServerSearchState.Done(repo.searchServer(accountId, folder, q))
+            } catch (e: Exception) {
+                _error.value = e.message ?: e.toString()
+                ServerSearchState.Idle
+            }
+        }
+    }
+
+    // ---------- Выбор писем ----------
+
+    private val _selected = MutableStateFlow<Set<Long>>(emptySet())
+    val selected: StateFlow<Set<Long>> = _selected.asStateFlow()
+
+    fun toggleSelected(id: Long) {
+        _selected.value = _selected.value.let { if (id in it) it - id else it + id }
+    }
+
+    fun selectAll() {
+        val all = messages.value.map { it.id }.toSet()
+        // Повторное нажатие «Выбрать все», когда всё уже выбрано, снимает выбор.
+        _selected.value = if (_selected.value.containsAll(all)) emptySet() else all
+    }
+
+    fun clearSelection() { _selected.value = emptySet() }
+
+    /** Выбранные письма, которые ещё есть в списке. */
+    private fun selection(): Set<Long> {
+        val visible = messages.value.mapTo(HashSet()) { it.id }
+        return _selected.value.filterTo(HashSet()) { it in visible }
+    }
+
+    fun selectionHasUnread(): Boolean {
+        val sel = _selected.value
+        return messages.value.any { it.id in sel && !it.seen }
+    }
+
+    fun selectionAllFlagged(): Boolean {
+        val sel = _selected.value
+        val items = messages.value.filter { it.id in sel }
+        return items.isNotEmpty() && items.all { it.flagged }
+    }
+
+    /** Есть непрочитанные среди выбранных — отмечаем все прочитанными, иначе — все непрочитанными. */
+    fun markSelectedReadToggle() {
+        val ids = selection()
+        repo.setSeenMany(ids, seen = selectionHasUnread())
+        clearSelection()
+    }
+
+    fun flagSelectedToggle() {
+        val ids = selection()
+        repo.setFlaggedMany(ids, flagged = !selectionAllFlagged())
+        clearSelection()
+    }
+
+    fun moveSelected(target: String) {
+        repo.moveMany(selection(), target)
+        clearSelection()
+    }
+
+    /** Скрыть выбранные до решения в Snackbar; возвращает их id для «Отменить» / окончательного удаления. */
+    fun hideSelected(): Set<Long> {
+        val ids = selection()
+        repo.setHiddenMany(ids, true)
+        clearSelection()
+        return ids
+    }
+
+    fun undoHideMany(ids: Set<Long>) { repo.setHiddenMany(ids, false) }
+    fun commitDeleteMany(ids: Set<Long>) { repo.deleteMany(ids) }
 
     fun toggleOnlyFlagged() { _onlyFlagged.value = !_onlyFlagged.value }
     fun toggleFlagged(messageId: Long) { repo.toggleFlagged(messageId) }
@@ -103,6 +215,8 @@ class AccountViewModel @AssistedInject constructor(
 
     fun selectFolder(fullName: String) {
         if (_folder.value == fullName) return
+        clearSelection()
+        closeSearch()
         _folder.value = fullName
         refresh()
     }
@@ -166,6 +280,12 @@ class AccountViewModel @AssistedInject constructor(
 }
 
 private const val RESUME_REFRESH_GAP_MS = 15_000L
+
+sealed interface ServerSearchState {
+    data object Idle : ServerSearchState
+    data object Running : ServerSearchState
+    data class Done(val found: Int) : ServerSearchState
+}
 
 @Composable
 fun accountViewModel(accountId: Long): AccountViewModel =
