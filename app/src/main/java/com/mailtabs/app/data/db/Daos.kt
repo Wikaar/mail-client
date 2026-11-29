@@ -181,3 +181,44 @@ interface PendingActionDao {
     @Query("SELECT COUNT(*) FROM pending_actions WHERE accountId = :accountId AND folder = :folder")
     suspend fun countForFolder(accountId: Long, folder: String): Int
 }
+
+@Dao
+interface OutboxDao {
+    @Query("SELECT * FROM outbox WHERE accountId = :accountId ORDER BY sendAt")
+    fun observe(accountId: Long): Flow<List<OutboxEntity>>
+
+    @Query("SELECT COUNT(*) FROM outbox WHERE accountId = :accountId")
+    fun observeCount(accountId: Long): Flow<Int>
+
+    @Query("SELECT * FROM outbox WHERE id = :id")
+    suspend fun get(id: Long): OutboxEntity?
+
+    @Insert
+    suspend fun insert(item: OutboxEntity): Long
+
+    @Query("DELETE FROM outbox WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    /** Письма, которым пора уйти (кроме окончательно не отправленных). */
+    @Query("SELECT * FROM outbox WHERE state != 'FAILED' AND sendAt <= :now ORDER BY sendAt")
+    suspend fun due(now: Long): List<OutboxEntity>
+
+    /** Берёт письмо в работу; 0 — его уже отправляет другой путь (будильник или WorkManager). */
+    @Query(
+        "UPDATE outbox SET state = 'SENDING', claimedAt = :now WHERE id = :id AND " +
+            "(state = 'PENDING' OR (state = 'SENDING' AND claimedAt < :staleBefore))"
+    )
+    suspend fun claim(id: Long, now: Long, staleBefore: Long): Int
+
+    @Query("UPDATE outbox SET state = 'PENDING', attempts = attempts + 1, lastError = :error WHERE id = :id")
+    suspend fun release(id: Long, error: String?)
+
+    @Query("UPDATE outbox SET state = 'FAILED', attempts = attempts + 1, lastError = :error WHERE id = :id")
+    suspend fun markFailed(id: Long, error: String?)
+
+    @Query("UPDATE outbox SET sendAt = :at, state = 'PENDING', attempts = 0, lastError = NULL WHERE id = :id")
+    suspend fun reschedule(id: Long, at: Long)
+
+    @Query("SELECT MIN(sendAt) FROM outbox WHERE state != 'FAILED'")
+    suspend fun nextSendAt(): Long?
+}

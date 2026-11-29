@@ -71,6 +71,14 @@
             android:exported="false" />
 
         <receiver
+            android:name=".work.OutboxAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".data.notes.ReminderReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".push.NotificationActionReceiver"
             android:exported="false" />
 

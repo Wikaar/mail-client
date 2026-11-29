@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mailtabs.app.R
+import com.mailtabs.app.ui.main.currentLocale
 import com.mailtabs.app.data.ComposeAttachment
 import com.mailtabs.app.ui.components.Avatar
 import com.mailtabs.app.ui.message.mimeIcon
@@ -89,9 +91,21 @@ fun ComposeScreen(onBack: () -> Unit, vm: ComposeViewModel = hiltViewModel()) {
 
     BackHandler(enabled = !vm.closed) { vm.close() }
 
+    var showSchedule by remember { mutableStateOf(false) }
+    if (showSchedule) {
+        ScheduleSendDialog(
+            onDismiss = { showSchedule = false },
+            onPick = { at -> showSchedule = false; vm.scheduleSend(at) },
+        )
+    }
+    val scheduledText = vm.scheduledAt?.let {
+        stringResource(R.string.schedule_done, formatSendTime(it, currentLocale(), android.text.format.DateFormat.is24HourFormat(context)))
+    }
+
     LaunchedEffect(vm.closed) {
         if (vm.closed) {
             if (vm.draftSaved) Toast.makeText(context, R.string.draft_saved, Toast.LENGTH_SHORT).show()
+            if (scheduledText != null) Toast.makeText(context, scheduledText, Toast.LENGTH_LONG).show()
             onBack()
         }
     }
@@ -121,6 +135,9 @@ fun ComposeScreen(onBack: () -> Unit, vm: ComposeViewModel = hiltViewModel()) {
                     } else {
                         IconButton(onClick = { pickFiles.launch("*/*") }) {
                             Icon(Icons.Default.AttachFile, stringResource(R.string.attach))
+                        }
+                        IconButton(onClick = { if (vm.canSchedule()) showSchedule = true }, enabled = !vm.preparing) {
+                            Icon(Icons.Default.Schedule, stringResource(R.string.schedule_send))
                         }
                         FilledIconButton(
                             onClick = vm::send,

@@ -12,8 +12,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MessageEntity::class,
         AttachmentEntity::class,
         PendingActionEntity::class,
+        OutboxEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,6 +23,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
     abstract fun attachmentDao(): AttachmentDao
     abstract fun pendingActionDao(): PendingActionDao
+    abstract fun outboxDao(): OutboxDao
 }
 
 /**
@@ -36,5 +38,21 @@ object Migrations {
         }
     }
 
-    val ALL = arrayOf(MIGRATION_1_2)
+    /** 1.5: «Исходящие» — запланированные письма. SQL совпадает с тем, что генерирует Room. */
+    val MIGRATION_2_3 = object : Migration(2, 3) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `outbox` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`accountId` INTEGER NOT NULL, `sendAt` INTEGER NOT NULL, `emlPath` TEXT NOT NULL, " +
+                    "`subject` TEXT NOT NULL, `toList` TEXT NOT NULL, `draftMessageId` INTEGER, " +
+                    "`state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, `lastError` TEXT, " +
+                    "`claimedAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                    "FOREIGN KEY(`accountId`) REFERENCES `accounts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_outbox_accountId` ON `outbox` (`accountId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_outbox_sendAt` ON `outbox` (`sendAt`)")
+        }
+    }
+
+    val ALL = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
 }

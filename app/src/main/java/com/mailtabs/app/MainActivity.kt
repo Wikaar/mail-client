@@ -73,11 +73,16 @@ class MainActivity : AppCompatActivity() {
     private fun handleIntent(intent: Intent?) {
         val accountId = intent?.getLongExtra(EXTRA_ACCOUNT_ID, -1L) ?: -1L
         val messageId = intent?.getLongExtra(EXTRA_MESSAGE_ID, -1L) ?: -1L
-        if (accountId > 0) openTarget.value = OpenTarget(accountId, messageId.takeIf { it > 0 })
+        val calendarDay = intent?.getLongExtra(EXTRA_CALENDAR_DAY, Long.MIN_VALUE) ?: Long.MIN_VALUE
+        when {
+            calendarDay != Long.MIN_VALUE -> openTarget.value = OpenTarget(-1L, null, calendarDay)
+            accountId > 0 -> openTarget.value = OpenTarget(accountId, messageId.takeIf { it > 0 })
+        }
     }
 
     companion object {
         const val EXTRA_ACCOUNT_ID = "accountId"
         const val EXTRA_MESSAGE_ID = "messageId"
+        const val EXTRA_CALENDAR_DAY = "calendarDay"
     }
 }

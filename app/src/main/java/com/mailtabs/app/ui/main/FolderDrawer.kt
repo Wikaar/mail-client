@@ -1,5 +1,6 @@
 package com.mailtabs.app.ui.main
 
+import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -80,8 +81,10 @@ fun FolderDrawer(
     vm: AccountViewModel,
     onSelect: (String) -> Unit,
     onManageAccounts: () -> Unit,
+    onOutbox: () -> Unit = {},
 ) {
     val folders by vm.folders.collectAsStateWithLifecycle()
+    val outboxCount by vm.outboxCount.collectAsStateWithLifecycle()
     val current by vm.folderName.collectAsStateWithLifecycle()
     var dialog by remember { mutableStateOf<FolderDialog?>(null) }
     val system = folders.filter { it.role != FolderRole.OTHER }
@@ -117,6 +120,18 @@ fun FolderDrawer(
                         stringResource(R.string.folders_loading),
                         modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (outboxCount > 0) {
+                item(key = "outbox") {
+                    NavigationDrawerItem(
+                        label = { Text(stringResource(R.string.outbox_title)) },
+                        icon = { Icon(Icons.Default.ScheduleSend, null) },
+                        badge = { Text(outboxCount.toString()) },
+                        selected = false,
+                        onClick = onOutbox,
+                        modifier = Modifier.padding(horizontal = 12.dp),
                     )
                 }
             }

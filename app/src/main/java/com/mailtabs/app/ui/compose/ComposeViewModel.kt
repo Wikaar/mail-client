@@ -231,6 +231,34 @@ class ComposeViewModel @Inject constructor(
     fun confirmSendLarge() { confirmLarge = false; doSend() }
     fun cancelSendLarge() { confirmLarge = false }
 
+    /** Письмо запланировано на это время — показать подтверждение после закрытия. */
+    var scheduledAt by mutableStateOf<Long?>(null)
+        private set
+
+    /** Проверки перед «Отправить позже»; true — можно показывать выбор времени. */
+    fun canSchedule(): Boolean {
+        if (busy) return false
+        if (fromId <= 0) { error = strings.get(R.string.err_choose_sender); return false }
+        if (to.isBlank()) { error = strings.get(R.string.err_specify_recipient); return false }
+        return true
+    }
+
+    fun scheduleSend(at: Long) {
+        if (!canSchedule()) return
+        sending = true
+        viewModelScope.launch {
+            try {
+                repo.scheduleSend(outgoing(), at)
+                scheduledAt = at
+                closed = true
+            } catch (e: Exception) {
+                error = e.message ?: strings.get(R.string.err_send)
+            } finally {
+                sending = false
+            }
+        }
+    }
+
     private fun doSend() {
         sending = true
         viewModelScope.launch {

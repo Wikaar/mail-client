@@ -16,4 +16,7 @@ interface AppEntryPoint {
     fun notifier(): Notifier
     fun syncController(): SyncController
     fun keepAlive(): KeepAlive
+    fun outboxScheduler(): com.mailtabs.app.work.OutboxScheduler
+    fun notesRepository(): com.mailtabs.app.data.notes.NotesRepository
+    fun strings(): com.mailtabs.app.settings.Strings
 }

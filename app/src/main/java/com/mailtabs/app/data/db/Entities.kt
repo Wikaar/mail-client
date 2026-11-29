@@ -165,3 +165,37 @@ data class SearchableMessage(
     @Embedded val item: MessageListItem,
     val toList: String,
 )
+
+enum class OutboxState { PENDING, SENDING, FAILED }
+
+/**
+ * Запланированное письмо («Отправить позже»). Готовое письмо целиком (с вложениями) лежит
+ * файлом .eml в [emlPath] — отправка не зависит от черновика и временных файлов.
+ */
+@Entity(
+    tableName = "outbox",
+    foreignKeys = [ForeignKey(
+        entity = AccountEntity::class,
+        parentColumns = ["id"],
+        childColumns = ["accountId"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index("accountId"), Index("sendAt")],
+)
+data class OutboxEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountId: Long,
+    /** Когда отправить, epoch ms. */
+    val sendAt: Long,
+    val emlPath: String,
+    val subject: String,
+    val toList: String,
+    /** Письмо было открыто из черновика — удалить черновик после отправки. */
+    val draftMessageId: Long? = null,
+    val state: OutboxState = OutboxState.PENDING,
+    val attempts: Int = 0,
+    val lastError: String? = null,
+    /** Когда отправка взята в работу — защита от двойной отправки будильником и WorkManager. */
+    val claimedAt: Long = 0,
+    val createdAt: Long = System.currentTimeMillis(),
+)

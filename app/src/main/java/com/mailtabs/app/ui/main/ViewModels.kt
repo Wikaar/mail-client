@@ -60,6 +60,10 @@ class AccountViewModel @AssistedInject constructor(
     val folders: StateFlow<List<FolderEntity>> =
         repo.folders(accountId).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    /** Запланированные письма ящика — пункт «Запланированные» в списке папок. */
+    val outboxCount: StateFlow<Int> =
+        repo.outboxCount(accountId).stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
     val currentFolder: StateFlow<FolderEntity?> =
         combine(folders, _folder) { list, name -> list.firstOrNull { it.fullName == name } }
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)

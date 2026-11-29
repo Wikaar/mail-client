@@ -298,7 +298,10 @@ class BootReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 ep.repository().scope.launch {
                     try {
-                        ep.syncController().apply(startService = true)
+                        runCatching { ep.syncController().apply(startService = true) }
+                        // Будильники не переживают перезагрузку: отложенные письма и напоминания — заново.
+                        runCatching { ep.outboxScheduler().reschedule() }
+                        runCatching { ep.notesRepository().rescheduleAll() }
                     } finally {
                         pending.finish()
                     }

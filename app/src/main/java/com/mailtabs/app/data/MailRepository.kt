@@ -18,6 +18,7 @@ import com.mailtabs.app.data.db.FolderEntity
 import com.mailtabs.app.data.db.FolderRole
 import com.mailtabs.app.data.db.MessageEntity
 import com.mailtabs.app.data.db.MessageListItem
+import com.mailtabs.app.data.db.OutboxEntity
 import com.mailtabs.app.data.db.PendingActionEntity
 import com.mailtabs.app.data.mail.ImapOps
 import com.mailtabs.app.data.mail.MailParser
@@ -25,6 +26,7 @@ import com.mailtabs.app.data.mail.MailSessions
 import com.mailtabs.app.data.mail.MimeComposer
 import com.mailtabs.app.push.Notifier
 import com.mailtabs.app.settings.Strings
+import com.mailtabs.app.work.OutboxScheduler
 import com.mailtabs.app.work.WorkScheduler
 import com.sun.mail.imap.IMAPFolder
 import com.sun.mail.imap.IMAPStore
@@ -58,6 +60,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
+import java.util.Date
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -87,12 +91,14 @@ class MailRepository @Inject constructor(
     private val notifier: Notifier,
     private val strings: Strings,
     private val attachmentStore: ComposeAttachmentStore,
+    private val outboxScheduler: OutboxScheduler,
 ) {
     private val accountDao = db.accountDao()
     private val folderDao = db.folderDao()
     private val messageDao = db.messageDao()
     private val attachmentDao = db.attachmentDao()
     private val pendingDao = db.pendingActionDao()
+    private val outboxDao = db.outboxDao()
 
     /** Скоуп для действий, которые должны пережить экран (удаление после Snackbar и т.п.). */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -752,9 +758,17 @@ class MailRepository @Inject constructor(
 
     suspend fun send(mail: OutgoingMail) = withContext(Dispatchers.IO) {
         val account = accountDao.get(mail.accountId) ?: throw MailException(strings.get(R.string.err_account_not_found))
-        val pwd = password(account)
         val mime = buildMime(account, mail, requireRecipient = true)
+        transmit(account, mime)
+        // Отправленный черновик больше не нужен.
+        mail.draftMessageId?.let { runCatching { deleteDraft(it) } }
+        attachmentStore.deleteAll(mail.attachments)
+        Unit
+    }
 
+    /** Отправка по SMTP и копия в «Отправленные». */
+    private suspend fun transmit(account: AccountEntity, mime: MimeMessage) {
+        val pwd = password(account)
         val transport = try {
             MailSessions.connectSmtp(account, pwd, mime.session)
         } catch (e: AuthenticationFailedException) {
@@ -775,10 +789,105 @@ class MailRepository @Inject constructor(
                 store.getFolder(sent).appendMessages(arrayOf(mime))
             }
         }
-        // Отправленный черновик больше не нужен.
-        mail.draftMessageId?.let { runCatching { deleteDraft(it) } }
+    }
+
+    // ---------- Отложенная отправка («Исходящие») ----------
+
+    fun outbox(accountId: Long): Flow<List<OutboxEntity>> = outboxDao.observe(accountId)
+    fun outboxCount(accountId: Long): Flow<Int> = outboxDao.observeCount(accountId)
+
+    private val outboxDir: File get() = File(context.filesDir, "outbox").apply { mkdirs() }
+
+    /**
+     * «Отправить позже»: письмо собирается сейчас (с вложениями) и кладётся файлом в «Исходящие»;
+     * в [sendAt] его отправит будильник, а если не было сети — WorkManager, как только она появится.
+     */
+    suspend fun scheduleSend(mail: OutgoingMail, sendAt: Long): Long = withContext(Dispatchers.IO) {
+        val account = accountDao.get(mail.accountId) ?: throw MailException(strings.get(R.string.err_account_not_found))
+        val mime = buildMime(account, mail, requireRecipient = true)
+        mime.saveChanges()
+        val file = File(outboxDir, "${UUID.randomUUID()}.eml")
+        file.outputStream().buffered().use { mime.writeTo(it) }
+        val id = outboxDao.insert(
+            OutboxEntity(
+                accountId = account.id, sendAt = sendAt, emlPath = file.absolutePath,
+                subject = mail.subject, toList = mail.to, draftMessageId = mail.draftMessageId,
+            )
+        )
         attachmentStore.deleteAll(mail.attachments)
-        Unit
+        outboxScheduler.reschedule()
+        id
+    }
+
+    /**
+     * Отправляет всё, чему пора уйти. @return true — очередь на сейчас пуста (или остались только
+     * окончательно не отправленные), false — есть письма для повторной попытки.
+     */
+    suspend fun sendDueOutbox(): Boolean = withContext(Dispatchers.IO) {
+        var allDone = true
+        val now = System.currentTimeMillis()
+        for (item in outboxDao.due(now + 30_000L)) {
+            if (outboxDao.claim(item.id, System.currentTimeMillis(), staleBefore = now - 5 * 60_000L) == 0) continue
+            val account = accountDao.get(item.accountId)
+            val file = File(item.emlPath)
+            if (account == null || !file.exists()) {
+                outboxDao.delete(item.id)
+                file.delete()
+                continue
+            }
+            try {
+                val mime = file.inputStream().buffered().use { MimeMessage(MailSessions.smtpSession(account), it) }
+                // Дата письма — момент реальной отправки, а не постановки в очередь.
+                mime.sentDate = Date()
+                mime.saveChanges()
+                transmit(account, mime)
+                outboxDao.delete(item.id)
+                file.delete()
+                item.draftMessageId?.let { runCatching { deleteDraft(it) } }
+                notifier.notifyScheduledSent(account, item.subject, item.toList)
+            } catch (e: Exception) {
+                val message = e.message ?: e.toString()
+                val authFailed = e.cause is AuthenticationFailedException
+                if (authFailed || item.attempts + 1 >= OUTBOX_MAX_ATTEMPTS) {
+                    outboxDao.markFailed(item.id, message)
+                    notifier.notifyScheduledFailed(account, item.subject, message)
+                } else {
+                    outboxDao.release(item.id, message)
+                    allDone = false
+                }
+            }
+        }
+        allDone
+    }
+
+    /** «Отправить сейчас» для запланированного (или повторить неотправленное). */
+    fun sendScheduledNow(id: Long) = scope.launch {
+        outboxDao.reschedule(id, System.currentTimeMillis())
+        runCatching { sendDueOutbox() }
+        outboxScheduler.reschedule()
+    }
+
+    fun rescheduleOutbox(id: Long, at: Long) = scope.launch {
+        outboxDao.reschedule(id, at)
+        outboxScheduler.reschedule()
+    }
+
+    /** Отменить отправку: письмо не теряется — уходит в «Черновики» на сервере. */
+    suspend fun cancelScheduled(id: Long) = withContext(Dispatchers.IO) {
+        val item = outboxDao.get(id) ?: return@withContext
+        val account = accountDao.get(item.accountId)
+        val file = File(item.emlPath)
+        if (account != null && file.exists()) {
+            val drafts = folderDao.byRole(account.id, FolderRole.DRAFTS.name)?.fullName
+                ?: throw MailException(strings.get(R.string.err_no_drafts_folder))
+            val mime = file.inputStream().buffered().use { MimeMessage(MailSessions.smtpSession(account), it) }
+            mime.setFlags(Flags().apply { add(Flags.Flag.DRAFT); add(Flags.Flag.SEEN) }, true)
+            withStore(account) { store -> store.getFolder(drafts).appendMessages(arrayOf(mime)) }
+            scope.launch { runCatching { syncFolder(account.id, drafts) } }
+        }
+        outboxDao.delete(id)
+        file.delete()
+        outboxScheduler.reschedule()
     }
 
     /**
@@ -842,5 +951,6 @@ class MailRepository @Inject constructor(
         const val WINDOW = 150
         const val SEARCH_LIMIT = 300
         const val SERVER_SEARCH_LIMIT = 100
+        const val OUTBOX_MAX_ATTEMPTS = 6
     }
 }

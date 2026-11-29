@@ -22,10 +22,11 @@ import androidx.navigation.navArgument
 import com.mailtabs.app.ui.accounts.AccountEditScreen
 import com.mailtabs.app.ui.accounts.AccountsScreen
 import com.mailtabs.app.ui.compose.ComposeScreen
+import com.mailtabs.app.ui.compose.OutboxScreen
 import com.mailtabs.app.ui.message.MessageScreen
 
 /** Куда перейти по тапу на уведомление: вкладка ящика и (необязательно) письмо в ней. */
-data class OpenTarget(val accountId: Long, val messageId: Long?)
+data class OpenTarget(val accountId: Long, val messageId: Long?, val calendarDay: Long? = null)
 
 @Composable
 fun AppNav(openTarget: OpenTarget?, onOpenTargetHandled: () -> Unit) {
@@ -36,8 +37,18 @@ fun AppNav(openTarget: OpenTarget?, onOpenTargetHandled: () -> Unit) {
     /** Раздел нижней навигации (переживает переход к письму и пересоздание). */
     var homeTab by rememberSaveable { mutableStateOf(HomeTab.MAIL) }
 
+    /** День, который должен открыть календарь (тап по напоминанию). */
+    var calendarDay by rememberSaveable { mutableStateOf<Long?>(null) }
+
     LaunchedEffect(openTarget) {
         val target = openTarget ?: return@LaunchedEffect
+        if (target.calendarDay != null) {
+            homeTab = HomeTab.CALENDAR
+            calendarDay = target.calendarDay
+            nav.popBackStack("main", inclusive = false)
+            onOpenTargetHandled()
+            return@LaunchedEffect
+        }
         homeTab = HomeTab.MAIL
         requestedAccount = target.accountId
         nav.popBackStack("main", inclusive = false)
@@ -57,7 +68,16 @@ fun AppNav(openTarget: OpenTarget?, onOpenTargetHandled: () -> Unit) {
                 onManageAccounts = { nav.navigate("accounts") },
                 onAddAccount = { nav.navigate("account_edit") },
                 onDiagnostics = { nav.navigate("diagnostics") },
+                onOpenOutbox = { nav.navigate("outbox?accountId=$it") },
+                calendarDay = calendarDay,
+                onCalendarDayHandled = { calendarDay = null },
             )
+        }
+        composable(
+            "outbox?accountId={accountId}",
+            arguments = listOf(navArgument("accountId") { type = NavType.LongType; defaultValue = -1L }),
+        ) {
+            OutboxScreen(onBack = { nav.popBackStack() })
         }
         composable("diagnostics") {
             DiagnosticsScreen(onBack = { nav.popBackStack() })
@@ -121,6 +141,9 @@ private fun HomeScreen(
     onManageAccounts: () -> Unit,
     onAddAccount: () -> Unit,
     onDiagnostics: () -> Unit,
+    onOpenOutbox: (Long) -> Unit,
+    calendarDay: Long?,
+    onCalendarDayHandled: () -> Unit,
     mainVm: MainViewModel = hiltViewModel(),
 ) {
     val tabs by mainVm.tabs.collectAsStateWithLifecycle()
@@ -138,9 +161,10 @@ private fun HomeScreen(
                 onAddAccount = onAddAccount,
                 onSettings = { onTab(HomeTab.SETTINGS) },
                 bottomBar = bar,
+                onOpenOutbox = onOpenOutbox,
                 vm = mainVm,
             )
-            HomeTab.CALENDAR -> CalendarScreen(bottomBar = bar)
+            HomeTab.CALENDAR -> CalendarScreen(bottomBar = bar, openDay = calendarDay, onOpenDayHandled = onCalendarDayHandled)
             HomeTab.SETTINGS -> SettingsScreen(
                 onBack = null, onManageAccounts = onManageAccounts, onDiagnostics = onDiagnostics, bottomBar = bar,
             )

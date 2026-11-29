@@ -27,5 +27,7 @@ object AppModule {
     @Provides
     @Singleton
     fun notesDatabase(@ApplicationContext context: Context): NotesDatabase =
-        Room.databaseBuilder(context, NotesDatabase::class.java, "notes.db").build()
+        Room.databaseBuilder(context, NotesDatabase::class.java, "notes.db")
+            .addMigrations(NotesDatabase.MIGRATION_1_2)
+            .build()
 }

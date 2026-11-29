@@ -41,6 +41,16 @@ class Notifier @Inject constructor(
             }
         )
         nm.createNotificationChannel(
+            NotificationChannel(CH_OUTBOX, strings.get(R.string.channel_outbox), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = strings.get(R.string.channel_outbox_desc)
+            }
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_REMINDER, strings.get(R.string.channel_reminder), NotificationManager.IMPORTANCE_HIGH).apply {
+                description = strings.get(R.string.channel_reminder_desc)
+            }
+        )
+        nm.createNotificationChannel(
             NotificationChannel(CH_SYNC, strings.get(R.string.channel_sync), NotificationManager.IMPORTANCE_MIN).apply {
                 description = strings.get(R.string.channel_sync_desc)
                 setShowBadge(false)
@@ -50,6 +60,60 @@ class Notifier @Inject constructor(
                 lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
         )
+    }
+
+    // ---------- Отложенная отправка ----------
+
+    fun notifyScheduledSent(account: AccountEntity, subject: String, to: String) {
+        if (!canPost()) return
+        val n = NotificationCompat.Builder(ctx, CH_OUTBOX)
+            .setSmallIcon(R.drawable.ic_stat_mail)
+            .setSubText(account.name)
+            .setContentTitle(strings.get(R.string.outbox_sent_title))
+            .setContentText("${subject.ifBlank { strings.get(R.string.no_subject) }} → $to")
+            .setContentIntent(openIntent(account.id, null))
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(TAG_OUTBOX, (System.currentTimeMillis() % Int.MAX_VALUE).toInt(), n) }
+    }
+
+    fun notifyScheduledFailed(account: AccountEntity, subject: String, error: String) {
+        if (!canPost()) return
+        val n = NotificationCompat.Builder(ctx, CH_OUTBOX)
+            .setSmallIcon(R.drawable.ic_stat_mail)
+            .setSubText(account.name)
+            .setContentTitle(strings.get(R.string.outbox_failed_title))
+            .setContentText(subject.ifBlank { strings.get(R.string.no_subject) })
+            .setStyle(NotificationCompat.BigTextStyle().bigText("${subject.ifBlank { strings.get(R.string.no_subject) }}\n$error"))
+            .setContentIntent(openIntent(account.id, null))
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(TAG_OUTBOX, (System.currentTimeMillis() % Int.MAX_VALUE).toInt(), n) }
+    }
+
+    // ---------- Напоминания календаря ----------
+
+    fun notifyReminder(noteId: Long, day: Long, title: String, text: String, whenText: String) {
+        if (!canPost()) return
+        val intent = Intent(ctx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_CALENDAR_DAY, day)
+        }
+        val pi = PendingIntent.getActivity(
+            ctx, (noteId % Int.MAX_VALUE).toInt(), intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val n = NotificationCompat.Builder(ctx, CH_REMINDER)
+            .setSmallIcon(R.drawable.ic_stat_mail)
+            .setContentTitle(title.ifBlank { strings.get(R.string.note_reminder) })
+            .setContentText(listOf(whenText, text).filter { it.isNotBlank() }.joinToString(" · "))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(listOf(whenText, text).filter { it.isNotBlank() }.joinToString("\n")))
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(TAG_REMINDER, (noteId % Int.MAX_VALUE).toInt(), n) }
     }
 
     /** Служебное уведомление foreground-сервиса: тихое, без времени и счётчиков. */
@@ -206,6 +270,10 @@ class Notifier @Inject constructor(
     companion object {
         const val CH_MAIL = "mail"
         const val CH_SYNC = "background_sync"
+        const val CH_OUTBOX = "outbox"
+        const val CH_REMINDER = "reminders"
+        private const val TAG_OUTBOX = "outbox"
+        private const val TAG_REMINDER = "reminder"
         const val SERVICE_NOTIFICATION_ID = 1
         private const val TAG_MESSAGE = "msg"
         private const val TAG_SUMMARY = "summary"

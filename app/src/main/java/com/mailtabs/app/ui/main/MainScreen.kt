@@ -97,6 +97,7 @@ fun MainScreen(
     onAddAccount: () -> Unit,
     onSettings: () -> Unit,
     bottomBar: @Composable () -> Unit,
+    onOpenOutbox: (Long) -> Unit = {},
     vm: MainViewModel = hiltViewModel(),
 ) {
     val tabsOrNull by vm.tabs.collectAsStateWithLifecycle()
@@ -242,6 +243,10 @@ fun MainScreen(
                     onManageAccounts = {
                         scope.launch { drawerState.close() }
                         onManageAccounts()
+                    },
+                    onOutbox = {
+                        scope.launch { drawerState.close() }
+                        onOpenOutbox(current.id)
                     },
                 )
             }

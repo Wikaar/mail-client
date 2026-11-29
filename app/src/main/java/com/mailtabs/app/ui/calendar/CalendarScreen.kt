@@ -1,5 +1,9 @@
 package com.mailtabs.app.ui.calendar
 
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsNone
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -62,6 +66,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -105,8 +110,17 @@ import kotlin.math.abs
 @Composable
 fun CalendarScreen(
     bottomBar: @Composable () -> Unit,
+    openDay: Long? = null,
+    onOpenDayHandled: () -> Unit = {},
     vm: CalendarViewModel = hiltViewModel(),
 ) {
+    // Открыли по напоминанию — показываем день заметки.
+    LaunchedEffect(openDay) {
+        if (openDay != null) {
+            vm.select(LocalDate.ofEpochDay(openDay))
+            onOpenDayHandled()
+        }
+    }
     val grid by vm.grid.collectAsStateWithLifecycle()
     val selected by vm.selectedDay.collectAsStateWithLifecycle()
     val notesByDay by vm.notesByDay.collectAsStateWithLifecycle()
@@ -406,6 +420,14 @@ private fun NoteCard(note: NoteEntity, locale: Locale, onClick: () -> Unit, modi
                     )
                 }
             }
+            if (note.remindBefore != null) {
+                Icon(
+                    Icons.Default.NotificationsActive,
+                    contentDescription = stringResource(R.string.note_reminder),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
@@ -425,6 +447,8 @@ private fun NoteEditorSheet(
     var text by remember { mutableStateOf(initial.text) }
     var time by remember { mutableStateOf(initial.timeMinutes) }
     var color by remember { mutableStateOf(initial.color) }
+    var remind by remember { mutableStateOf(initial.remindBefore) }
+    var remindMenu by remember { mutableStateOf(false) }
     var pickTime by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val isNew = initial.id == 0L
@@ -519,12 +543,51 @@ private fun NoteEditorSheet(
                     }
                 }
             }
+            // Напоминание: уведомление в нужный момент (заметка без времени — от 9:00).
+            Box {
+                val label = reminderLabel(remind, time != null)
+                if (remind == null) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { remindMenu = true },
+                        label = { Text(label) },
+                        leadingIcon = { Icon(Icons.Default.NotificationsNone, null, Modifier.size(18.dp)) },
+                    )
+                } else {
+                    InputChip(
+                        selected = true,
+                        onClick = { remindMenu = true },
+                        label = { Text(label) },
+                        leadingIcon = { Icon(Icons.Default.NotificationsActive, null, Modifier.size(18.dp)) },
+                        trailingIcon = {
+                            Icon(
+                                Icons.Default.Close,
+                                stringResource(R.string.reminder_none),
+                                Modifier.size(18.dp).clickable { remind = null },
+                            )
+                        },
+                    )
+                }
+                DropdownMenu(expanded = remindMenu, onDismissRequest = { remindMenu = false }) {
+                    REMINDER_OPTIONS.forEach { opt ->
+                        DropdownMenuItem(
+                            text = { Text(reminderLabel(opt, time != null)) },
+                            onClick = { remind = opt; remindMenu = false },
+                        )
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
-                        onSave(initial.copy(title = title.trim(), text = text.trim(), timeMinutes = time, color = color))
+                        onSave(
+                            initial.copy(
+                                title = title.trim(), text = text.trim(), timeMinutes = time, color = color,
+                                remindBefore = remind,
+                            )
+                        )
                     },
                     enabled = title.isNotBlank() || text.isNotBlank(),
                 ) { Text(stringResource(R.string.save)) }
@@ -564,6 +627,18 @@ private fun NoteEditorSheet(
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } },
         )
     }
+}
+
+/** Варианты напоминания: за сколько минут; null — без напоминания. */
+private val REMINDER_OPTIONS = listOf(null, 0, 10, 30, 60, 24 * 60)
+
+@Composable
+private fun reminderLabel(minutes: Int?, hasTime: Boolean): String = when (minutes) {
+    null -> stringResource(R.string.reminder_none)
+    0 -> stringResource(if (hasTime) R.string.reminder_at_time else R.string.reminder_at_9)
+    24 * 60 -> stringResource(if (hasTime) R.string.reminder_day_before else R.string.reminder_day_before_9)
+    else -> if (minutes % 60 == 0) stringResource(R.string.reminder_hours_before, minutes / 60)
+    else stringResource(R.string.reminder_minutes_before, minutes)
 }
 
 /** «Ноябрь 2026»: именительный падеж (standalone), с запасным вариантом, если платформа вернёт число. */
